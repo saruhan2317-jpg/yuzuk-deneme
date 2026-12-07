@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Yüzük Deneme</title>
+<meta name="claude:search" content="Sanal yüzük deneme sayfası: bir yüzük seçin, elinizi kameraya gösterin ya da bir el fotoğrafı yükleyin ve yüzüğü parmağınızda gerçek orantısıyla görün. Virtual ring try-on that places the chosen ring on your finger at true relative scale, with metal, finger and ring size options. Dark champagne-gold jewellery boutique look with a frosted glass navbar, liquid-metal buttons, a 3D glass ring carousel and a halftone wordmark footer. Also known as AR yüzük deneme / virtual try-on.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#120e0b">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./css/app.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
+<script type="module" src="./js/app.js"></script>
+</head>
+<body>
+<div class="bg-scene" aria-hidden="true"><span class="bg-ribbon r1"></span><span class="bg-ribbon r2"></span><span class="bg-ribbon r3"></span></div>
+
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.4-2h6.2l1.4 2h2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.4" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="9" cy="10" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 17l4.5-4.5 3.5 3.5 2.5-2.5 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+  <symbol id="i-flip" viewBox="0 0 24 24"><path d="M5 10a7 7 0 0 1 12.3-3.6L19 8M19 4v4h-4M19 14a7 7 0 0 1-12.3 3.6L5 16M5 20v-4h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-shutter" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="4.6" fill="currentColor"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M6 12h12M12 6v12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M20 20l-4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m0 0l-6 6m6-6l6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-ruler" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 8v3M11 8v4M15 8v3M19 8v2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+  <symbol id="i-ring" viewBox="0 0 48 48"><ellipse cx="24" cy="30" rx="13" ry="12" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M19 15.5l5-6 5 6-5 4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 64 64"><path d="M22 58c-4-3-9-10-11-16-1-3 2-5 4-3l5 6V14a3 3 0 0 1 6 0v19-24a3 3 0 0 1 6 0v24-21a3 3 0 0 1 6 0v21-15a3 3 0 0 1 6 0v26c0 7-2 12-5 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<header class="site-head">
+  <div class="gn" id="gn">
+    <a class="gn-brand" href="#dene" aria-label="Yüzük Deneme, başa dön">
+      <span class="gn-mark" aria-hidden="true"><svg><use href="#i-ring"/></svg></span>
+      <span class="gn-word">Yüzük Deneme</span>
+    </a>
+    <nav class="gn-items" aria-label="Sayfa bölümleri">
+      <span class="gn-pill" aria-hidden="true"></span>
+      <a href="#dene" aria-current="page" data-sec="dene">Dene</a>
+      <a href="#koleksiyon" data-sec="koleksiyon">Koleksiyon</a>
+      <a href="#nasil" data-sec="nasil"><span class="lbl-full">Nasıl Çalışır</span><span class="lbl-short">Nasıl?</span></a>
+    </nav>
+    <div class="gn-search" id="gn-search" data-open="false">
+      <button type="button" id="search-toggle" aria-label="Koleksiyonda ara" aria-expanded="false" aria-controls="ring-search"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
+      <input id="ring-search" type="search" placeholder="Yüzük ara…" aria-label="Koleksiyonda yüzük ara" tabindex="-1" autocomplete="off" enterkeyhint="search">
+    </div>
+    <p class="status-chip" id="model-status" role="status" aria-live="polite">
+      <span class="status-dot" aria-hidden="true"></span><span class="status-text">Yükleniyor</span>
+    </p>
+  </div>
+</header>
+
+<main class="layout" id="main">
+  <section class="stage-col" id="stage-col" aria-labelledby="hero-title">
+    <div class="hero-copy" id="dene">
+      <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Dijital prova odası</p>
+      <h1 class="hero-title" id="hero-title">Yüzüğü <em>parmağınızda</em> görün</h1>
+      <p class="hero-lede">Kamerayı açın ya da elinizin fotoğrafını yükleyin; seçtiğiniz yüzük gerçek orantısıyla parmağınıza oturur.</p>
+    </div>
+
+    <div class="stage-shell">
+      <span class="corner tl" aria-hidden="true"></span><span class="corner tr" aria-hidden="true"></span>
+      <span class="corner bl" aria-hidden="true"></span><span class="corner br" aria-hidden="true"></span>
+      <div class="stage-area" id="stage-area">
+        <div class="stage-frame" id="stage-frame" data-state="empty">
+          <div class="stage" id="stage">
+            <video id="video" playsinline muted autoplay disablepictureinpicture></video>
+            <canvas id="photo" width="4" height="3" aria-hidden="true"></canvas>
+            <canvas id="overlay" width="4" height="3" aria-hidden="true"></canvas>
+            <canvas id="debug" width="4" height="3" aria-hidden="true" hidden></canvas>
+          </div>
+
+          <div class="empty-state" id="empty-state">
+            <div class="empty-emblem" aria-hidden="true">
+              <svg class="empty-hand"><use href="#i-hand"/></svg>
+            </div>
+            <h2 class="empty-title">Provaya hazırsınız</h2>
+            <p class="empty-text">Elinizin üstü görünsün, parmaklarınızı hafifçe açın.</p>
+            <div class="empty-actions">
+              <button type="button" class="btn lm btn-lg" data-action="open-camera" id="btn-open-camera">
+                <svg aria-hidden="true"><use href="#i-camera"/></svg><span>Kamerayı Aç</span>
+              </button>
+              <label class="btn lg btn-lg file-btn">
+                <input type="file" accept="image/*" class="vh" data-file="gallery">
+                <svg aria-hidden="true"><use href="#i-image"/></svg><span>Fotoğraf Yükle</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="photo-prompt" id="photo-prompt" hidden>
+            <p class="photo-note" id="photo-note" hidden></p>
+            <label class="btn lm btn-lg file-btn">
+              <input type="file" accept="image/*" capture="environment" class="vh" data-file="capture">
+              <svg aria-hidden="true"><use href="#i-camera"/></svg><span>Fotoğraf Çek / Yükle</span>
+            </label>
+            <label class="btn lg file-btn">
+              <input type="file" accept="image/*" class="vh" data-file="gallery">
+              <svg aria-hidden="true"><use href="#i-image"/></svg><span>Galeriden seç</span>
+            </label>
+            <p class="drop-hint">ya da görseli buraya sürükleyip bırakın</p>
+          </div>
+
+          <div class="hint" id="hint" aria-live="polite" role="status"></div>
+          <div class="busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span><span id="busy-text">Hazırlanıyor…</span></div>
+          <div class="fps" id="fps" hidden></div>
+          <div class="stage-tools">
+            <button type="button" class="icon-btn on-media" id="btn-flip" data-action="flip" hidden aria-label="Kamerayı çevir" title="Kamerayı çevir">
+              <svg aria-hidden="true"><use href="#i-flip"/></svg>
+            </button>
+            <label class="icon-btn on-media file-btn" id="btn-newphoto" hidden title="Başka fotoğraf">
+              <input type="file" accept="image/*" class="vh" data-file="gallery" aria-label="Başka fotoğraf seç">
+              <svg aria-hidden="true"><use href="#i-image"/></svg>
+            </label>
+          </div>
+          <div class="drop-veil" id="drop-veil" hidden><span>Fotoğrafı bırakın</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="loader" id="loader" role="status" aria-live="polite">
+      <div class="loader-row"><span class="loader-label" id="loader-label">Model yükleniyor…</span><span class="loader-pct" id="loader-pct"></span></div>
+      <div class="loader-bar" id="loader-bar"><span></span></div>
+    </div>
+    <div class="error" id="error" role="alert" hidden></div>
+
+    <div class="toolbar" id="toolbar" role="toolbar" aria-label="Kaynak">
+      <div class="seg lens-seg" role="group" aria-label="Kaynak seçimi">
+        <button type="button" class="seg-btn" data-action="open-camera" id="btn-live" aria-pressed="false">
+          <svg aria-hidden="true"><use href="#i-camera"/></svg><span>Canlı</span>
+        </button>
+        <button type="button" class="seg-btn" data-action="photo-mode" id="btn-photo" aria-pressed="false">
+          <svg aria-hidden="true"><use href="#i-image"/></svg><span>Fotoğraf</span>
+        </button>
+      </div>
+      <button type="button" class="btn lm snap-btn" id="btn-snap" data-action="snapshot" disabled>
+        <svg aria-hidden="true"><use href="#i-shutter"/></svg><span>Görüntü Al</span>
+      </button>
+    </div>
+  </section>
+
+  <aside class="panel" id="koleksiyon" aria-label="Yüzük ayarları">
+    <section class="card card-collection" aria-labelledby="col-title">
+      <div class="card-head">
+        <h2 class="card-title" id="col-title">Koleksiyon</h2>
+        <span class="card-meta" id="ring-count"></span>
+      </div>
+      <div class="rc" id="ring-carousel" tabindex="0" role="region" aria-roledescription="karusel" aria-label="Yüzük modelleri; ok tuşlarıyla gezinin">
+        <div class="rc-ring" id="ring-list" role="group" aria-label="Yüzük modelleri"></div>
+      </div>
+      <div class="rc-ctrl">
+        <button type="button" class="icon-btn sm" id="rc-prev" aria-label="Önceki yüzük"><svg aria-hidden="true"><use href="#i-left"/></svg></button>
+        <div class="rc-dots" id="rc-dots" role="group" aria-label="Yüzük seç"></div>
+        <button type="button" class="icon-btn sm" id="rc-next" aria-label="Sonraki yüzük"><svg aria-hidden="true"><use href="#i-right"/></svg></button>
+      </div>
+      <p class="ring-desc" id="ring-desc"></p>
+      <p class="rc-live vh" id="rc-live" aria-live="polite"></p>
+    </section>
+
+    <div class="card-row">
+      <section class="card">
+        <h2 class="card-title">Metal</h2>
+        <div class="chips" id="metal-list" role="group" aria-label="Metal seçimi"></div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Parmak</h2>
+        <div class="seg lens-seg seg-fingers" id="finger-list" role="group" aria-label="Parmak seçimi"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title"><label for="size-select">Yüzük ölçüsü</label></h2>
+        <span class="card-meta" id="size-readout"></span>
+      </div>
+      <div class="stepper">
+        <button type="button" class="icon-btn" id="size-dec" aria-label="Ölçüyü küçült"><svg aria-hidden="true"><use href="#i-minus"/></svg></button>
+        <select id="size-select"></select>
+        <button type="button" class="icon-btn" id="size-inc" aria-label="Ölçüyü büyüt"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+      </div>
+      <p class="note">Yüzük ekrandaki parmağa oturacak şekilde çizilir; bant genişliği ve taş boyutu girdiğiniz ölçüye göre orantılanır. Gerçek ölçünüzü girerseniz oranlar birebir olur.</p>
+    </section>
+
+    <section class="card info">
+      <h2 class="card-title">Ayrıntılar</h2>
+      <dl class="info-grid" id="info">
+        <div><dt>Seçilen yüzük</dt><dd data-info="name">–</dd></div>
+        <div><dt>Metal</dt><dd data-info="metal">–</dd></div>
+        <div><dt>Bant genişliği</dt><dd data-info="band">–</dd></div>
+        <div><dt>Taş</dt><dd data-info="stone">–</dd></div>
+        <div><dt>Yüzük ölçüsü</dt><dd data-info="size">–</dd></div>
+        <div><dt>Parmak çapı</dt><dd data-info="finger">–</dd></div>
+        <div><dt>Parmak genişliği</dt><dd data-info="width">–</dd></div>
+        <div><dt>Ölçek</dt><dd data-info="scale">–</dd></div>
+      </dl>
+      <p class="note" id="info-note">Ölçek, girilen (ya da tahmini) yüzük ölçüsüne göredir; ekrandaki parmak genişliği bu çapa eşitlenir.</p>
+    </section>
+  </aside>
+</main>
+
+<section class="how" id="nasil" aria-labelledby="how-title">
+  <div class="how-head">
+    <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>Üç adımda prova</p>
+    <h2 class="how-title" id="how-title">Nasıl çalışır</h2>
+  </div>
+  <ol class="how-steps">
+    <li class="how-step">
+      <span class="how-num" aria-hidden="true">01</span>
+      <span class="how-icon" aria-hidden="true"><svg><use href="#i-camera"/></svg></span>
+      <h3>Elinizi gösterin</h3>
+      <p>Canlı kamerayı açın ya da elinizin üstünün net göründüğü bir fotoğraf yükleyin. Görüntü cihazınızdan çıkmaz.</p>
+    </li>
+    <li class="how-step">
+      <span class="how-num" aria-hidden="true">02</span>
+      <span class="how-icon" aria-hidden="true"><svg><use href="#i-ring"/></svg></span>
+      <h3>Yüzüğü seçin</h3>
+      <p>Koleksiyonda gezinin, metali ve parmağı değiştirin. Yüzük parmağınızın genişliği ölçülerek yerine oturur.</p>
+    </li>
+    <li class="how-step">
+      <span class="how-num" aria-hidden="true">03</span>
+      <span class="how-icon" aria-hidden="true"><svg><use href="#i-ruler"/></svg></span>
+      <h3>Ölçünüzü girin, kaydedin</h3>
+      <p>Yüzük ölçünüzü biliyorsanız girin; bant ve taş birebir orantılanır. Beğendiğiniz kareyi görüntü olarak alın.</p>
+    </li>
+  </ol>
+</section>
+
+<footer class="hwf" id="alt">
+  <canvas class="hwf-canvas" aria-hidden="true"></canvas>
+  <div class="hwf-top">
+    <div class="hwf-brand">
+      <strong>Yüzük Deneme</strong>
+      <span>Sanal prova · gerçek orantı</span>
+    </div>
+    <nav class="hwf-col" aria-label="Prova">
+      <h3>Prova</h3>
+      <ul><li><a href="#dene">Dene</a></li><li><a href="#koleksiyon">Koleksiyon</a></li></ul>
+    </nav>
+    <nav class="hwf-col" aria-label="Bilgi">
+      <h3>Bilgi</h3>
+      <ul><li><a href="#nasil">Nasıl çalışır</a></li><li><a href="#koleksiyon">Ölçü rehberi</a></li></ul>
+    </nav>
+    <div class="hwf-col">
+      <h3>Gizlilik</h3>
+      <p class="hwf-note">Kamera ve fotoğraflar yalnızca bu cihazda işlenir.</p>
+    </div>
+  </div>
+  <div class="hwf-rule">
+    <span class="hwf-meta">Görseller temsilidir</span>
+    <a class="hwf-up" href="#dene"><span>Başa dön</span><svg aria-hidden="true"><use href="#i-up"/></svg></a>
+  </div>
+  <span class="vh">Yüzük Deneme</span>
+</footer>
+
+<dialog class="modal" id="snap-modal" aria-labelledby="snap-title">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2 class="modal-title" id="snap-title">Deneme kareniz</h2>
+      <button type="button" class="icon-btn" data-action="close-modal" aria-label="Kapat"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <img id="snap-img" alt="Yüzüklü elinizin anlık görüntüsü">
+    <p class="note center">Kaydetmek için görsele basılı tutun (masaüstünde sağ tıklayın).</p>
+    <div class="modal-actions">
+      <a class="btn lm" id="snap-download" download="yuzuk-deneme.png" href="#"><svg aria-hidden="true"><use href="#i-download"/></svg><span>İndir</span></a>
+      <button type="button" class="btn lg" data-action="close-modal">Kapat</button>
+    </div>
+  </div>
+</dialog>
+</body>
+</html>
