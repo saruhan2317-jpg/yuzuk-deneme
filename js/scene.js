@@ -10,6 +10,15 @@ const OCCLUDER_SCALE = 0.975;   // occluder radius relative to finger radius (ke
 const SHADOW_SCALE = 0.99;      // contact-shadow shell radius relative to finger radius (in front of occluder)
 const MAX_BUFFER = 2048;        // cap on drawing-buffer long side
 const SKIN_REFLECTION = 0.5;    // how strongly polished metal mirrors the finger along the finger axis (0..1)
+// Custom (photo) rings — Agent L. A customer's cut-out picture is projected onto a proxy of a worn ring: the band part
+// of the picture is wrapped around a cylinder just outside the finger (so it curves away and its ends disappear behind
+// the finger edges like a real band) and the head / stone part sits on a card at the top of the ring that turns
+// towards the viewer. Texture coordinates come from a virtual "photo camera" (elevation beta above the ring plane),
+// so a top view (beta 90°) and a 3/4 product shot (beta ~20–45°) are both re-projected consistently.
+const CUSTOM_BAND_LIFT = 0.8;   // band surface radius = finger radius × fit + this (mm)
+const CUSTOM_HEAD_FACE = 0.85;  // how far the head card turns towards the viewer (0 = fixed at the photo angle)
+const CUSTOM_NT = 112, CUSTOM_NY = 4;
+const smoothstep = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
 export function createTryOnScene(canvas) {
   const renderer = new THREE.WebGLRenderer({
@@ -77,6 +86,196 @@ export function createTryOnScene(canvas) {
   shadow.renderOrder = 1;
   root.add(shadow);
 
+  /* ---------------------------------------------------------------- custom photo ring (Agent L) */
+  const customVert = /* glsl */`
+    attribute vec2 aImg; attribute float aEdge;
+    varying vec2 vImg; varying float vEdge;
+    void main() {
+      vImg = aImg; vEdge = aEdge;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`;
+  const customFrag = /* glsl */`
+    uniform sampler2D map; uniform mat3 uImg2Uv; uniform vec3 uGain; uniform float uPart;
+    uniform float uAi; uniform float uCb; uniform float uSb; uniform float uHalfW; uniform float uFeather;
+    uniform float uHeadBelow; uniform float uHX;
+    varying vec2 vImg; varying float vEdge;
+    void main() {
+      vec2 uv = (uImg2Uv * vec3(vImg, 1.0)).xy;
+      vec4 c = texture2D(map, uv);
+      float inb = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+      float a = c.a * vEdge * inb;
+      if (uPart > 0.5 && uPart < 1.5) {
+        // head card: only the picture outside the band strip (the band is drawn by the wrapped cylinder)
+        float mid = uCb * sqrt(max(uAi * uAi - vImg.x * vImg.x, 0.0));
+        float hi = mid + uHalfW * uSb, lo = mid - uHalfW * uSb;
+        float w = smoothstep(hi - uFeather, hi + uFeather, vImg.y);
+        w = max(w, uHeadBelow * (1.0 - smoothstep(lo - uFeather, lo + uFeather, vImg.y)));
+        w *= 1.0 - smoothstep(uHX, uHX + 2.0 * uFeather + 0.4, abs(vImg.x));
+        a *= w;
+      }
+      if (a < 0.004) discard;
+      gl_FragColor = vec4(c.rgb * uGain, a);
+      #include <colorspace_fragment>
+      gl_FragColor.rgb *= gl_FragColor.a;
+    }`;
+  const customUniforms = () => ({
+    map: { value: null }, uImg2Uv: { value: new THREE.Matrix3() }, uGain: { value: new THREE.Vector3(1, 1, 1) }, uPart: { value: 0 },
+    uAi: { value: 10 }, uCb: { value: 0 }, uSb: { value: 1 }, uHalfW: { value: 1 }, uFeather: { value: 0.3 }, uHeadBelow: { value: 0 }, uHX: { value: 0 },
+  });
+  const mkCustomMat = (part) => {
+    const m = new THREE.ShaderMaterial({
+      uniforms: customUniforms(), vertexShader: customVert, fragmentShader: customFrag,
+      transparent: true, depthWrite: false, depthTest: true, premultipliedAlpha: true, side: part ? THREE.DoubleSide : THREE.FrontSide,
+    });
+    m.uniforms.uPart.value = part;
+    return m;
+  };
+  const custom = (() => {
+    const group = new THREE.Group(); group.name = 'custom-ring'; group.visible = false;
+    const bandGeo = new THREE.BufferGeometry();
+    const nB = (CUSTOM_NT + 1) * (CUSTOM_NY + 1);
+    bandGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nB * 3), 3));
+    bandGeo.setAttribute('aImg', new THREE.BufferAttribute(new Float32Array(nB * 2), 2));
+    bandGeo.setAttribute('aEdge', new THREE.BufferAttribute(new Float32Array(nB), 1));
+    const idx = [];
+    for (let i = 0; i < CUSTOM_NT; i++) for (let j = 0; j < CUSTOM_NY; j++) {
+      const a = i * (CUSTOM_NY + 1) + j, b = a + CUSTOM_NY + 1;
+      idx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+    bandGeo.setIndex(idx);
+    const cardGeo = new THREE.BufferGeometry();
+    cardGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(4 * 3), 3));
+    cardGeo.setAttribute('aImg', new THREE.BufferAttribute(new Float32Array(4 * 2), 2));
+    cardGeo.setAttribute('aEdge', new THREE.BufferAttribute(new Float32Array([1, 1, 1, 1]), 1));
+    cardGeo.setIndex([0, 1, 2, 2, 1, 3]);
+    const bandMat = mkCustomMat(0), cardMat = mkCustomMat(1);
+    const band = new THREE.Mesh(bandGeo, bandMat); band.renderOrder = 2; band.frustumCulled = false; band.name = 'custom-band';
+    const pivot = new THREE.Group();
+    const card = new THREE.Mesh(cardGeo, cardMat); card.renderOrder = 3; card.frustumCulled = false; card.name = 'custom-head';
+    pivot.add(card);
+    group.add(band, pivot);
+    root.add(group);
+    return { group, band, card, pivot, bandGeo, cardGeo, bandMat, cardMat, tex: null, image: null, faceOn: true, phi0: 0, info: null };
+  })();
+  const customGain = new THREE.Vector3(1, 1, 1);
+
+  function setCustomTexture(image) {
+    if (custom.image === image && custom.tex) return;
+    custom.tex?.dispose();
+    custom.tex = null; custom.image = image;
+    if (!image) return;
+    const data = image.data instanceof Uint8Array ? image.data : new Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength);
+    const tex = new THREE.DataTexture(data, image.width, image.height, THREE.RGBAFormat, THREE.UnsignedByteType);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 1);
+    tex.flipY = false;
+    tex.needsUpdate = true;
+    custom.tex = tex;
+    custom.bandMat.uniforms.map.value = tex;
+    custom.cardMat.uniforms.map.value = tex;
+  }
+
+  /** Lay out the proxy geometry for picture params p on a finger of diameter fingerDiameterMm. Returns footprint mm. */
+  function layoutCustom(p, fingerDiameterMm, fit) {
+    const img = custom.image;
+    const W = img?.width || 1, H = img?.height || 1;
+    const R = (fingerDiameterMm / 2) * fit + CUSTOM_BAND_LIFT;
+    const flat = p.render === 'flat';
+    const top = p.view === 'top';
+    const beta = (top || flat ? 90 : Math.min(85, Math.max(8, p.beta || 35))) * Math.PI / 180;
+    const cb = flat ? 0 : Math.cos(beta), sb = flat ? 1 : Math.sin(beta);
+    const rImg = Math.max(2, p.rImg || W / 2), bandPx = Math.max(1, p.bandPx || rImg * 0.2);
+    let mmPerPx;
+    if (p.trueKind === 'band' && p.trueMm > 0) mmPerPx = p.trueMm / bandPx;
+    else if (p.trueKind === 'stone' && p.trueMm > 0 && p.headHalfPx > 1) mmPerPx = p.trueMm / (2 * p.headHalfPx);
+    else mmPerPx = (R * (p.size > 0 ? p.size : 1)) / rImg;
+    const Ai = rImg * mmPerPx, w = Math.min(bandPx * mmPerPx, 14), hX = (p.headHalfPx || 0) * mmPerPx;
+    const headTop = (p.headTopPx || 0) * mmPerPx, headBot = (p.headBotPx || 0) * mmPerPx;
+    // picture (a, v) [mm] -> texture uv
+    const r = (p.roll || 0) * Math.PI / 180, s = p.flip ? -1 : 1;
+    const e1x = Math.cos(r), e1y = Math.sin(r), e2x = Math.sin(r), e2y = -Math.cos(r);
+    const cx = p.cx ?? W / 2, cy = p.cy ?? H / 2;
+    const feather = Math.max(0.12, 0.06 * w + 0.1);
+    for (const m of [custom.bandMat, custom.cardMat]) {
+      const u = m.uniforms;
+      u.uImg2Uv.value.set(s * e1x / (mmPerPx * W), e2x / (mmPerPx * W), cx / W, s * e1y / (mmPerPx * H), e2y / (mmPerPx * H), cy / H, 0, 0, 1);
+      u.uAi.value = Ai; u.uCb.value = cb; u.uSb.value = sb; u.uHalfW.value = w / 2; u.uFeather.value = feather;
+      u.uHeadBelow.value = top || flat ? 1 : 0; u.uHX.value = hX;
+    }
+    custom.cardMat.uniforms.uPart.value = flat ? 2 : 1;
+    // band: across-finger picture coordinate a wraps onto the cylinder; the head keeps its true width, the rest of the
+    // band is stretched / compressed so its ends always reach the sides of the finger
+    const hh = Math.min(hX * 1.05, 0.9 * Math.min(R, Ai));
+    const mapX = (X) => {
+      const ax = Math.abs(X);
+      if (Ai <= hh + 1e-3 || R <= hh + 1e-3) return X * Ai / R;
+      if (ax <= hh) return X;
+      return Math.sign(X) * (hh + (ax - hh) * (Ai - hh) / (R - hh));
+    };
+    const pos = custom.bandGeo.attributes.position.array, aImg = custom.bandGeo.attributes.aImg.array, aEdge = custom.bandGeo.attributes.aEdge.array;
+    const yh = w / 2 + 0.06;
+    // the picture only shows the front of the band: towards the finger edges (and all around the back, visible when
+    // the palm faces the camera) the band continues with the picture's band texture sampled near its ends
+    const aSide = 0.8 * Ai;
+    for (let i = 0, k = 0; i <= CUSTOM_NT; i++) {
+      const th = -Math.PI + (i / CUSTOM_NT) * 2 * Math.PI;
+      const X = R * Math.sin(th), Z = R * Math.cos(th);
+      const at = Math.abs(th);
+      let a = at < Math.PI / 2 ? mapX(X) : Math.sign(th) * aSide;
+      const blend = smoothstep(1.25, Math.PI / 2, at);
+      if (at < Math.PI / 2 && Math.abs(a) > aSide) a = a + (Math.sign(th) * aSide - a) * blend;
+      const va = cb * Math.sqrt(Math.max(Ai * Ai - a * a, 0));
+      const edge = 1;
+      for (let j = 0; j <= CUSTOM_NY; j++, k++) {
+        const Y = -yh + (j / CUSTOM_NY) * 2 * yh;
+        pos[k * 3] = X; pos[k * 3 + 1] = Y; pos[k * 3 + 2] = Z;
+        aImg[k * 2] = a; aImg[k * 2 + 1] = va + Y * sb;
+        aEdge[k] = edge;
+      }
+    }
+    custom.bandGeo.attributes.position.needsUpdate = true;
+    custom.bandGeo.attributes.aImg.needsUpdate = true;
+    custom.bandGeo.attributes.aEdge.needsUpdate = true;
+    custom.band.visible = !flat;
+    // head card: plane facing the photo camera, spanned by X and u = (0, sinβ, cosβ); picture v = Ai·cosβ + t
+    const L = headTop + headBot;
+    const lift = flat ? 0 : Math.min(2.5, Math.max(0.4, 0.3 * L)) * smoothstep(50, 85, beta * 180 / Math.PI);
+    const hasHead = flat || hX > 0.25;
+    custom.card.visible = hasHead;
+    let x0, x1, v0, v1;
+    if (flat) { x0 = -Ai - 0.5; x1 = Ai + 0.5; v0 = -Math.max(headBot, w / 2) - 1; v1 = Math.max(headTop, w / 2) + 1; }
+    else {
+      const hx2 = Math.min(Ai, hX * 1.3 + 0.6);
+      x0 = -hx2; x1 = hx2;
+      v1 = Math.max(headTop, Ai * cb + w * sb) + 0.8;
+      v0 = top ? -(Math.max(headBot, w / 2) + 0.8) : Ai * cb + (w / 2) * sb - 2 * feather - 0.3;
+    }
+    const base = Ai * cb, tP = (w / 2) * sb;
+    // pivot (band top under the head) in ring space; card vertices relative to it
+    custom.pivot.position.set(0, tP * sb, R + lift + tP * cb);
+    const cp = custom.cardGeo.attributes.position.array, ci = custom.cardGeo.attributes.aImg.array;
+    const corners = [[x0, v0], [x1, v0], [x0, v1], [x1, v1]];
+    corners.forEach(([X, v], k) => {
+      const t = v - base - tP;
+      cp[k * 3] = X; cp[k * 3 + 1] = t * sb; cp[k * 3 + 2] = t * cb;
+      ci[k * 2] = X; ci[k * 2 + 1] = v;
+    });
+    custom.cardGeo.attributes.position.needsUpdate = true;
+    custom.cardGeo.attributes.aImg.needsUpdate = true;
+    custom.cardGeo.computeBoundingSphere();
+    custom.bandGeo.computeBoundingSphere();
+    custom.faceOn = !flat;
+    custom.phi0 = Math.atan2(sb, -cb);     // card normal (0, -cosβ, sinβ) angle in the ring's YZ plane
+    custom.group.rotation.set(0, (p.around || 0) * Math.PI / 180, 0);
+    custom.group.position.set(0, p.along || 0, 0);
+    custom.info = { mmPerPx, bandMm: w, headMm: 2 * hX, trueScale: !!(p.trueKind && p.trueMm > 0), R };
+    return Math.max(w, 0.8);
+  }
+
   let spec = null, specKey = '', builtKey = '', ring = null;
   let info = { pxPerMm: 0, innerDiameterMm: 0, visible: false };
 
@@ -97,7 +296,11 @@ export function createTryOnScene(canvas) {
 
   function setRing(s) {
     spec = s || null;
-    specKey = spec ? JSON.stringify(spec) : '';
+    if (spec && spec.custom) {
+      // photo ring: the picture (ImageData-like, straight alpha) becomes one texture; params are cheap to change
+      setCustomTexture(spec.custom.image || null);
+      specKey = 'custom|' + (spec.id || '') + '|' + JSON.stringify(spec.custom.params || {});
+    } else specKey = spec ? JSON.stringify(spec) : '';
     builtKey = ''; // force rebuild on next update
   }
 
@@ -111,12 +314,19 @@ export function createTryOnScene(canvas) {
     if (key === builtKey) return;
     builtKey = key;
     if (ring) { root.remove(ring); disposeObject(ring); ring = null; }
+    custom.group.visible = false;
     if (!spec) return;
-    ring = applyEnvironment(buildRing(spec, inner), renderer);
-    root.add(ring);
+    let foot;
+    if (spec.custom) {
+      foot = layoutCustom(spec.custom.params || {}, fingerDiameterMm, fit);
+      custom.group.visible = !!custom.tex;
+    } else {
+      ring = applyEnvironment(buildRing(spec, inner), renderer);
+      root.add(ring);
+      // footprint along the finger (double / chevron / bypass bands are wider than bandWidthMm)
+      foot = typeof ringFootprintMm === 'function' ? ringFootprintMm(spec) : spec.bandWidthMm;
+    }
     const rf = fingerDiameterMm / 2;
-    // footprint along the finger (double / chevron / bypass bands are wider than bandWidthMm)
-    const foot = typeof ringFootprintMm === 'function' ? ringFootprintMm(spec) : spec.bandWidthMm;
     const halfLen = Math.max(foot * 0.5 + 6, fingerDiameterMm * 1.3);
     occluder.scale.set(rf * OCCLUDER_SCALE, halfLen * 2, rf * OCCLUDER_SCALE);
     const shadowHalf = foot * 0.5 + 4.0;
@@ -124,6 +334,9 @@ export function createTryOnScene(canvas) {
     // shader works in the geometry's unit space: y in [-0.5, 0.5] -> convert band half-width / falloff
     shadowMat.uniforms.halfWidth.value = (foot * 0.5 - 0.15) / (shadowHalf * 2);
     shadowMat.uniforms.falloff.value = 1.3 / (shadowHalf * 2);
+    // a photo ring band sits a little off the skin: its shadow is softer and lighter
+    shadowMat.uniforms.strength.value = spec.custom ? 0.34 : 0.42;
+    if (spec.custom) shadow.position.y = (spec.custom.params?.along || 0); else shadow.position.y = 0;
     info.innerDiameterMm = inner;
   }
 
@@ -154,6 +367,18 @@ export function createTryOnScene(canvas) {
       root.visible = true;
       // metal reflects the finger (skin tone) for reflection directions along the finger axis (view space == world here)
       setSkinReflection(vA.x, vA.y, vA.z, SKIN_REFLECTION);
+      if (spec.custom && custom.group.visible) {
+        // camera direction (world +Z) in the custom group's frame: root basis rows, then undo the group's turn about Y
+        const dx = vX.z, dy = vA.z, dz = vN.z, ph = custom.group.rotation.y;
+        const lz = dx * Math.sin(ph) + dz * Math.cos(ph);
+        let d = Math.atan2(lz, dy) - custom.phi0;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        custom.pivot.rotation.x = custom.faceOn ? Math.max(-1.2, Math.min(1.2, d)) * CUSTOM_HEAD_FACE : 0;
+        const L = opts.light;
+        if (L && L.length === 3) customGain.set(L[0], L[1], L[2]); else customGain.set(1, 1, 1);
+        custom.bandMat.uniforms.uGain.value.copy(customGain);
+        custom.cardMat.uniforms.uGain.value.copy(customGain);
+      }
       info.pxPerMm = pxPerMm;
       info.visible = true;
     } else {
@@ -164,12 +389,15 @@ export function createTryOnScene(canvas) {
   }
 
   function getInfo() {
-    return { pxPerMm: info.pxPerMm, innerDiameterMm: info.innerDiameterMm, visible: info.visible };
+    const out = { pxPerMm: info.pxPerMm, innerDiameterMm: info.innerDiameterMm, visible: info.visible };
+    if (spec?.custom && custom.info) out.custom = { ...custom.info };
+    return out;
   }
 
   function dispose() {
     if (ring) { disposeObject(ring); ring = null; }
     occGeo.dispose(); occMat.dispose(); shadowGeo.dispose(); shadowMat.dispose();
+    custom.tex?.dispose(); custom.bandGeo.dispose(); custom.cardGeo.dispose(); custom.bandMat.dispose(); custom.cardMat.dispose();
     disposeEnvironments(renderer);
     renderer.dispose();
   }

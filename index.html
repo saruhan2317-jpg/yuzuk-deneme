@@ -3,11 +3,13 @@
 <head>
 <meta charset="utf-8">
 <title>Yüzük Deneme</title>
-<meta name="claude:search" content="Sanal yüzük deneme sayfası: bir yüzük seçin, elinizi kameraya gösterin ya da bir el fotoğrafı yükleyin ve yüzüğü parmağınızda gerçek orantısıyla görün. Virtual ring try-on that places the chosen ring on your finger at true relative scale, with metal, finger and ring size options. Dark champagne-gold jewellery boutique look with a frosted glass navbar, liquid-metal buttons, a 3D glass ring carousel and a halftone wordmark footer. Also known as AR yüzük deneme / virtual try-on.">
+<meta name="claude:search" content="Sanal yüzük deneme sayfası: bir yüzük seçin, elinizi kameraya gösterin ya da bir el fotoğrafı yükleyin ve yüzüğü parmağınızda gerçek orantısıyla görün. Virtual ring try-on that places the chosen ring on your finger at true relative scale, with metal, finger and ring size options. YÜZÜK brand look: cool charcoal, cream and gold with a frosted glass navbar, liquid-metal buttons, a 3D glass ring carousel and a halftone wordmark footer. Also known as AR yüzük deneme / virtual try-on.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#120e0b">
-<link rel="icon" href="data:,">
+<meta name="theme-color" content="#14161C">
+<link rel="icon" type="image/svg+xml" href="./brand/ikon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="./brand/ikon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./brand/apple-touch-icon.png">
 <link rel="stylesheet" href="./css/app.css">
 <script type="importmap">
 {
@@ -47,9 +49,9 @@
 
 <header class="site-head">
   <div class="gn" id="gn">
-    <a class="gn-brand" href="#dene" aria-label="Yüzük Deneme, başa dön">
-      <span class="gn-mark" aria-hidden="true"><svg><use href="#i-ring"/></svg></span>
-      <span class="gn-word">Yüzük Deneme</span>
+    <a class="gn-brand" href="#dene" aria-label="YÜZÜK deneme, başa dön">
+      <span class="gn-mark" aria-hidden="true"><img src="./brand/ikon-seffaf.svg" alt="" width="24" height="24" decoding="async"></span>
+      <span class="gn-logo" aria-hidden="true"><img class="gn-wordmark" src="./brand/logo-koyu-seffaf.svg" alt="" width="80" height="22" decoding="async"><span class="gn-sub">deneme</span></span>
     </a>
     <nav class="gn-items" aria-label="Sayfa bölümleri">
       <span class="gn-pill" aria-hidden="true"></span>
@@ -90,7 +92,7 @@
 
           <div class="empty-state" id="empty-state">
             <div class="empty-emblem" aria-hidden="true">
-              <svg class="empty-hand"><use href="#i-hand"/></svg>
+              <img class="empty-logo" src="./brand/ikon-seffaf.svg" alt="" width="50" height="50" decoding="async">
             </div>
             <h2 class="empty-title">Provaya hazırsınız</h2>
             <p class="empty-text">Elinizin üstü görünsün, parmaklarınızı hafifçe açın.</p>
@@ -147,7 +149,7 @@
     </div>
 
     <div class="loader" id="loader" role="status" aria-live="polite">
-      <div class="loader-row"><span class="loader-label" id="loader-label">Model yükleniyor…</span><span class="loader-pct" id="loader-pct"></span></div>
+      <div class="loader-row"><img class="loader-mark" src="./brand/ikon-seffaf.svg" alt="" width="16" height="16" aria-hidden="true"><span class="loader-label" id="loader-label">Model yükleniyor…</span><span class="loader-pct" id="loader-pct"></span></div>
       <div class="loader-bar" id="loader-bar"><span></span></div>
     </div>
     <div class="error" id="error" role="alert" hidden></div>
@@ -269,7 +271,7 @@
   <canvas class="hwf-canvas" aria-hidden="true"></canvas>
   <div class="hwf-top">
     <div class="hwf-brand">
-      <strong>Yüzük Deneme</strong>
+      <p class="hwf-logo"><img src="./brand/logo-koyu-seffaf.svg" alt="YÜZÜK" width="131" height="36" decoding="async"><span class="hwf-sub">deneme</span></p>
       <span>Sanal prova · gerçek orantı</span>
     </div>
     <nav class="hwf-col" aria-label="Prova">
@@ -326,18 +328,18 @@
       <div class="sz-illus" aria-hidden="true">
         <svg viewBox="0 0 320 170" class="sz-svg">
           <defs>
-            <linearGradient id="sz-table" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a221b"/><stop offset="1" stop-color="#1a1511"/></linearGradient>
-            <radialGradient id="sz-coin" cx=".35" cy=".35" r=".8"><stop offset="0" stop-color="#fff1c9"/><stop offset=".6" stop-color="#d8bf8e"/><stop offset="1" stop-color="#8e7347"/></radialGradient>
+            <linearGradient id="sz-table" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#262A33"/><stop offset="1" stop-color="#181B22"/></linearGradient>
+            <radialGradient id="sz-coin" cx=".35" cy=".35" r=".8"><stop offset="0" stop-color="#FBF0CF"/><stop offset=".6" stop-color="#D9B862"/><stop offset="1" stop-color="#8F7330"/></radialGradient>
           </defs>
-          <rect x="6" y="64" width="308" height="100" rx="12" fill="url(#sz-table)" stroke="rgba(232,214,182,.18)"/>
-          <g fill="none" stroke="#d8bf8e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="64" width="308" height="100" rx="12" fill="url(#sz-table)" stroke="rgba(242,234,219,.18)"/>
+          <g fill="none" stroke="#D9B862" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M70 150c-6-10-10-22-8-34l6-20c2-5 9-4 9 1l-1 14 6-44c1-6 9-6 9 0l-2 38 9-48c1-6 10-5 9 1l-6 47 13-42c2-6 10-4 9 2l-11 42 15-30c3-5 10-2 8 4l-17 40c-4 10-6 20-6 29"/>
           </g>
-          <g class="sz-ref-coin"><circle cx="214" cy="122" r="17" fill="url(#sz-coin)" stroke="#f4e3bd" stroke-width="1"/><circle cx="214" cy="122" r="12" fill="none" stroke="rgba(90,70,40,.5)"/></g>
-          <g class="sz-ref-card"><rect x="196" y="98" width="78" height="50" rx="4" fill="#3b5f9e" stroke="#c9d6f0" stroke-width="1"/><rect x="204" y="112" width="13" height="10" rx="2" fill="#d8bf8e"/><path d="M204 136h40" stroke="#e6ecf8" stroke-width="2.5" stroke-linecap="round"/></g>
-          <g stroke="#efdcb2" stroke-width="1.4" fill="none" stroke-dasharray="3 4" opacity=".75"><path d="M160 34L104 96M160 34l70 62"/></g>
-          <rect x="132" y="8" width="56" height="28" rx="7" fill="#120e0b" stroke="#efdcb2" stroke-width="1.6"/>
-          <circle cx="160" cy="22" r="6" fill="none" stroke="#efdcb2" stroke-width="1.4"/>
+          <g class="sz-ref-coin"><circle cx="214" cy="122" r="17" fill="url(#sz-coin)" stroke="#F2EADB" stroke-width="1"/><circle cx="214" cy="122" r="12" fill="none" stroke="rgba(110,85,30,.5)"/></g>
+          <g class="sz-ref-card"><rect x="196" y="98" width="78" height="50" rx="4" fill="#3b5f9e" stroke="#c9d6f0" stroke-width="1"/><rect x="204" y="112" width="13" height="10" rx="2" fill="#D9B862"/><path d="M204 136h40" stroke="#e6ecf8" stroke-width="2.5" stroke-linecap="round"/></g>
+          <g stroke="#EAD49C" stroke-width="1.4" fill="none" stroke-dasharray="3 4" opacity=".75"><path d="M160 34L104 96M160 34l70 62"/></g>
+          <rect x="132" y="8" width="56" height="28" rx="7" fill="#14161C" stroke="#EAD49C" stroke-width="1.6"/>
+          <circle cx="160" cy="22" r="6" fill="none" stroke="#EAD49C" stroke-width="1.4"/>
         </svg>
       </div>
       <ol class="sz-steps">

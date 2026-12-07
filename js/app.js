@@ -73,6 +73,15 @@ const el = {
 };
 let carousel = null;     // ui-carousel instance (ring picker)
 
+/* ------------------------------------------------------------------ custom photo rings (Agent L, js/ui-custom.js)
+ * "Kendi yüzüğünü dene": rings made from the customer's own picture. Ids start with "custom:", they are listed first
+ * in the carousel / grid ("Benim yüzüğüm"), the scene renders them from spec.custom (picture + fit params). */
+let customFlow = null;
+let customRings = [];    // records from ui-custom: { id, name, image, thumb, params, meta }
+const isCustomId = (id) => typeof id === 'string' && id.startsWith('custom:');
+const CUSTOM_DESC = 'Yüklediğiniz fotoğraftaki yüzük. Fotoğrafın çekildiği açıdan en doğru görünür; ayarlamak için “Düzenle”ye dokunun.';
+const customSpec = (rec) => (rec ? { id: rec.id, name: rec.name, description: CUSTOM_DESC, isCustom: true, bandWidthMm: 2, custom: { image: rec.image, params: rec.params } } : null);
+
 /* ------------------------------------------------------------------ state */
 const state = {
   mode: 'empty',          // 'empty' | 'live' | 'photo'
@@ -130,7 +139,8 @@ function persist() {
 }
 
 const currentDiameter = () => fingerDiameterFor(state.size);
-const currentSpec = () => rings?.RINGS?.find((r) => r.id === state.ringId) || null;
+const findSpec = (id) => (isCustomId(id) ? customSpec(customRings.find((r) => r.id === id)) : rings?.RINGS?.find((r) => r.id === id) || null);
+const currentSpec = () => findSpec(state.ringId);
 
 /* ------------------------------------------------------------------ ui helpers */
 function showError(message, err) {
@@ -278,9 +288,37 @@ function buildRingPicker() {
     // thumbnails only for the cards around the front (cards further away are not rendered at all)
     onView: (ids) => thumbs.want('carousel', ids),
   });
-  carousel.setItems(RINGS.map((spec) => ({ id: spec.id, name: spec.name, sub: ringSubtitle(spec), title: spec.description || spec.name, isNew: !!spec.isNew })));
-  updateGridCount(RINGS.length);
+  carousel.setItems(carouselItems());
+  markCustomCards();
+  updateGridCount(RINGS.length + customRings.length);
   el.gridToggle?.addEventListener('click', () => setGridOpen(el.grid.hidden));
+}
+
+function carouselItems() {
+  const cust = customRings.map((r) => ({ id: r.id, name: r.name, sub: 'Fotoğrafınızdan', title: CUSTOM_DESC }));
+  return cust.concat(rings.RINGS.map((spec) => ({ id: spec.id, name: spec.name, sub: ringSubtitle(spec), title: spec.description || spec.name, isNew: !!spec.isNew })));
+}
+function markCustomCards() {
+  for (const c of $$('.ring-card', el.ringList)) {
+    if (!isCustomId(c.dataset.ring) || c.querySelector('.cu-badge')) continue;
+    const b = document.createElement('span'); b.className = 'cu-badge'; b.textContent = 'Sizin';
+    c.append(b);
+  }
+}
+/** ui-custom host: the list of custom rings changed (added / edited / removed / restored). */
+function setCustomRings(list, selectId) {
+  customRings = list.slice();
+  for (const r of customRings) thumbs.put(r.id, r.thumb);
+  if (!carousel || !rings?.RINGS) return;
+  const keep = state.ringId;
+  carousel.setItems(carouselItems());
+  markCustomCards();
+  syncGridCustom();
+  applyFilters();
+  if (selectId && customRings.some((r) => r.id === selectId)) selectRing(selectId, true);
+  else if (isCustomId(keep) && !customRings.some((r) => r.id === keep)) selectRing(rings.RINGS[0].id);
+  else { carousel.setActive(keep); if (isCustomId(keep)) { applyRingToScene(); rerenderStill(); } }
+  updateGridCount((visibleIds ? visibleIds.length : rings.RINGS.length + customRings.length));
 }
 
 /* ------------------------------------------------------------------ collection search (navbar) */
@@ -351,7 +389,7 @@ function applyFilters(startAtFirst = false) {
   const cat = state.category;
   if (!q && !cat) {
     visibleIds = null;
-    applyGridFilter(); updateGridCount(all.length);
+    applyGridFilter(); updateGridCount(all.length + customRings.length);
     carousel.setFilter(null, { keepActive: !startAtFirst });
     el.ringCount.textContent = `${all.length} model`;
     if (startAtFirst && all.length) selectRing(all[0].id);
@@ -365,11 +403,12 @@ function applyFilters(startAtFirst = false) {
     const hay = searchIndex.get(r.id) || '';
     return words.every((w) => hay.includes(w));
   });
-  visibleIds = hits.map((r) => r.id);
-  applyGridFilter(); updateGridCount(hits.length);
+  const custHits = cat ? [] : customRings.filter((r) => words.every((w) => normalize(`${r.name} benim yüzüğüm kendi fotoğraf özel`).includes(w)));
+  visibleIds = custHits.map((r) => r.id).concat(hits.map((r) => r.id));
+  applyGridFilter(); updateGridCount(visibleIds.length);
   carousel.setFilter(visibleIds, { keepActive: !startAtFirst });
   el.ringCount.textContent = hits.length ? `${hits.length} / ${all.length} model` : 'Sonuç yok';
-  if (hits.length && (startAtFirst || !hits.some((r) => r.id === state.ringId))) selectRing(hits[0].id);
+  if (hits.length && (startAtFirst || !visibleIds.includes(state.ringId))) selectRing(hits[0].id);
 }
 function revealCollection() {
   if (matchMedia('(min-width: 900px)').matches) { el.carousel.focus({ preventScroll: true }); return; }
@@ -444,6 +483,8 @@ const thumbs = (() => {
       schedule();
     },
     drop(source, id) { wanted.get(source)?.delete(id); },
+    /** a ready-made thumbnail (custom photo rings) */
+    put(id, url) { if (url) { cache.set(id, url); apply(id, url); } },
     get stats() {
       const pending = new Set(); for (const m of wanted.values()) for (const id of m.keys()) if (!cache.has(id)) pending.add(id);
       return { cached: cache.size, rendered, pending: pending.size, avgMs: rendered ? totalMs / rendered : 0 };
@@ -472,9 +513,11 @@ function buildGrid() {
     frag.append(b);
   }
   el.grid.append(frag);
+  syncGridCustom();
   el.grid.addEventListener('click', (e) => {
     const t = e.target.closest('.grid-tile');
     if (!t) return;
+    if (t.classList.contains('cu-add')) { customFlow?.open(); return; }
     selectRing(t.dataset.ring);
     revealStage();
   });
@@ -493,6 +536,35 @@ function buildGrid() {
   }
   applyGridFilter();
 }
+/** "Kendi yüzüğünü yükle" tile + one tile per custom ring at the start of the grid. */
+function syncGridCustom() {
+  if (!gridBuilt || !el.grid) return;
+  for (const t of $$('.grid-tile.cu-tile, .grid-tile.cu-add', el.grid)) t.remove();
+  const frag = document.createDocumentFragment();
+  if (customFlow) {
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'grid-tile cu-add';
+    add.title = 'Beğendiğiniz bir yüzüğün fotoğrafını yükleyip parmağınızda görün';
+    add.innerHTML = '<span class="ring-thumb"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="gt-name">Kendi yüzüğünü yükle</span>';
+    frag.append(add);
+  }
+  for (const r of customRings) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'grid-tile cu-tile';
+    b.dataset.ring = r.id;
+    b.setAttribute('aria-pressed', String(r.id === state.ringId));
+    b.title = CUSTOM_DESC;
+    b.innerHTML = '<span class="ring-thumb"></span><span class="gt-name"></span><span class="cu-badge">Sizin</span>';
+    b.querySelector('.gt-name').textContent = r.name;
+    const img = new Image(); img.alt = ''; img.src = r.thumb;
+    b.querySelector('.ring-thumb').append(img);
+    frag.append(b);
+  }
+  el.grid.prepend(frag);
+  applyGridFilter();
+}
 function setGridOpen(open) {
   if (!el.grid || !el.gridToggle) return;
   if (open) buildGrid();
@@ -504,11 +576,12 @@ function setGridOpen(open) {
 function applyGridFilter() {
   if (!gridBuilt) return;
   const keep = visibleIds ? new Set(visibleIds) : null;
+  // the "Kendi yüzüğünü yükle" tile has no data-ring: shown only for the unfiltered list
   for (const t of el.grid.children) t.hidden = !!keep && !keep.has(t.dataset.ring);
 }
 function syncGridActive() {
   if (!gridBuilt) return;
-  for (const t of el.grid.children) t.setAttribute('aria-pressed', String(t.dataset.ring === state.ringId));
+  for (const t of el.grid.children) if (t.dataset.ring) t.setAttribute('aria-pressed', String(t.dataset.ring === state.ringId));
 }
 function updateGridCount(n) {
   if (el.gridCount) el.gridCount.textContent = String(n);
@@ -539,22 +612,23 @@ function applyRingToScene() {
   const spec = currentSpec();
   if (!spec || !scene) return;
   try {
-    const r = scene.setRing({ ...spec, metal: state.metal || spec.metal });
+    const r = scene.setRing(spec.isCustom ? spec : { ...spec, metal: state.metal || spec.metal });
     if (r && typeof r.then === 'function') r.then(rerenderStill, (e) => console.error(e));
   } catch (e) {
     console.error('scene.setRing hata', e);
   }
 }
 
-function selectRing(id) {
-  const spec = rings.RINGS.find((r) => r.id === id);
+function selectRing(id, force = false) {
+  const spec = findSpec(id);
   if (!spec) return;
-  if (id === state.ringId) { carousel?.setActive(id); return; }   // already on: keep the metal choice, no re-render
+  if (id === state.ringId && !force) { carousel?.setActive(id); return; }   // already on: keep the metal choice, no re-render
   state.ringId = id;
-  state.metal = spec.metal;
+  state.metal = spec.isCustom ? null : spec.metal;
   carousel?.setActive(id);
   syncGridActive();
   el.ringDesc.textContent = spec.description || '';
+  syncCustomUi(spec);
   syncMetalChips();
   applyRingToScene();
   rerenderStill();
@@ -562,7 +636,7 @@ function selectRing(id) {
 }
 
 function setMetal(id) {
-  if (state.metal === id) return;
+  if (state.metal === id || isCustomId(state.ringId)) return;
   state.metal = id;
   syncMetalChips();
   applyRingToScene();
@@ -570,7 +644,38 @@ function setMetal(id) {
   updateInfo(true);
 }
 function syncMetalChips() {
-  for (const b of $$('.chip', el.metalList)) b.setAttribute('aria-pressed', String(b.dataset.metal === state.metal));
+  const custom = isCustomId(state.ringId);
+  for (const b of $$('.chip', el.metalList)) {
+    b.setAttribute('aria-pressed', String(!custom && b.dataset.metal === state.metal));
+    b.disabled = custom;
+  }
+}
+/** custom photo ring selected: metal chips off (+ why), "Düzenle" / "Kaldır" under the description */
+let cuBar = null, cuMetalNote = null, infoNoteText = null;
+function syncCustomUi(spec = currentSpec()) {
+  const custom = !!spec?.isCustom;
+  if (!cuBar && customFlow) {
+    cuBar = document.createElement('div');
+    cuBar.className = 'cu-custom-bar';
+    cuBar.innerHTML = '<button type="button" class="cu-chip" data-cu-act="edit">Düzenle</button><button type="button" class="cu-chip" data-cu-act="remove">Kaldır</button>';
+    cuBar.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-cu-act]')?.dataset.cuAct;
+      if (a === 'edit') { customFlow?.edit(state.ringId); }
+      else if (a === 'remove') customFlow?.remove(state.ringId);
+    });
+    el.ringDesc.after(cuBar);
+    cuMetalNote = document.createElement('p');
+    cuMetalNote.className = 'cu-metal-note';
+    cuMetalNote.textContent = 'Fotoğraftan eklenen yüzükte metal fotoğraftaki gibidir; metal seçimi yalnızca koleksiyondaki 3B modellerde çalışır.';
+    el.metalList.after(cuMetalNote);
+  }
+  if (cuBar) cuBar.hidden = !custom;
+  if (cuMetalNote) cuMetalNote.hidden = !custom;
+  const note = $('#info-note');
+  if (note) {
+    if (infoNoteText == null) infoNoteText = note.textContent;
+    note.textContent = custom ? (customFlow?.honestNote || infoNoteText) : infoNoteText;
+  }
 }
 
 function setFinger(id) {
@@ -607,10 +712,44 @@ function setSource(w, h) {
   if (el.guide) { el.guide.width = w; el.guide.height = h; }
 }
 
+/* Photo rings carry the lighting of their product shot: adapt brightness / white balance mildly to the skin next
+ * to the ring in the current frame (tiny 4x4 read-back, at most every 400 ms in live mode). */
+const skinLight = { canvas: null, ctx: null, at: 0, val: [1, 1, 1] };
+const srgbToLin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+function customLight(pose) {
+  if (!pose || !pose.center || !(pose.widthPx > 0)) return skinLight.val;
+  const now = performance.now();
+  const live = state.mode === 'live';
+  if (live && now - skinLight.at < 400) return skinLight.val;
+  skinLight.at = now;
+  const src = live ? el.video : el.photo;
+  try {
+    if (!skinLight.ctx) {
+      skinLight.canvas = document.createElement('canvas');
+      skinLight.canvas.width = skinLight.canvas.height = 4;
+      skinLight.ctx = skinLight.canvas.getContext('2d', { willReadFrequently: true });
+    }
+    const w = Math.max(4, pose.widthPx * 0.7);
+    skinLight.ctx.drawImage(src, pose.center.x - w / 2, pose.center.y - w / 2, w, w, 0, 0, 4, 4);
+    const d = skinLight.ctx.getImageData(0, 0, 4, 4).data;
+    let r = 0, g = 0, b = 0;
+    for (let i = 0; i < 64; i += 4) { r += srgbToLin(d[i]); g += srgbToLin(d[i + 1]); b += srgbToLin(d[i + 2]); }
+    r /= 16; g /= 16; b /= 16;
+    const L = Math.max(1e-3, 0.2126 * r + 0.7152 * g + 0.0722 * b);
+    const gain = Math.min(1.08, Math.max(0.72, (L / 0.28) ** 0.35));
+    const ref = [1.59, 0.86, 0.59];   // typical skin chromaticity (linear rgb / luminance)
+    const wb = [r, g, b].map((c, k) => Math.min(1.05, Math.max(0.95, ((c / L) / ref[k]) ** 0.12)));
+    const k = live ? 0.35 : 1;
+    skinLight.val = skinLight.val.map((v, i) => v + (gain * wb[i] - v) * k);
+  } catch { /* tainted / not ready: keep the last value */ }
+  return skinLight.val;
+}
+
 function render() {
   if (scene && state.sceneReady) {
     try {
-      scene.update(state.pose, { fingerDiameterMm: currentDiameter() });
+      const custom = isCustomId(state.ringId);
+      scene.update(state.pose, { fingerDiameterMm: currentDiameter(), light: custom ? customLight(state.pose) : undefined });
     } catch (e) {
       console.error('scene.update hata', e);
     }
@@ -671,7 +810,15 @@ function updateInfo(force = false) {
   const set = (k, html) => { const d = el.info.querySelector(`[data-info="${k}"]`); if (d && d.innerHTML !== html) d.innerHTML = html; };
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const tag = (t, warn) => `<span class="tag${warn ? ' warn' : ''}">${t}</span>`;
-  if (spec) {
+  if (spec?.isCustom) {
+    set('name', esc(spec.name) + ` ${tag('fotoğraftan')}`);
+    set('metal', 'Fotoğraftaki gibi');
+    const ci = (() => { try { return scene?.getInfo?.()?.custom || null; } catch { return null; } })();
+    const p = spec.custom.params || {};
+    const ent = p.trueKind && p.trueMm > 0;
+    set('band', ci ? `≈ ${fmt(ci.bandMm, 1)} mm ${ent && p.trueKind === 'band' ? tag('girildi') : tag('tahmini', true)}` : '–');
+    set('stone', ci && ci.headMm > 0.5 ? `≈ ${fmt(ci.headMm, 1)} mm ${ent && p.trueKind === 'stone' ? tag('girildi') : tag('tahmini', true)}` : '–');
+  } else if (spec) {
     set('name', esc(spec.name));
     const metal = state.metal || spec.metal;
     set('metal', esc(rings.METALS?.[metal]?.label || metal));
@@ -1031,7 +1178,7 @@ function bindEvents() {
     else if (a === 'snapshot') takeSnapshot();
     else if (a === 'close-modal') closeModal();
   });
-  for (const input of $$('input[type="file"]:not([data-file="sizing"])')) {
+  for (const input of $$('input[type="file"]:not([data-file="sizing"]):not([data-file^="custom"])')) {
     input.addEventListener('change', () => {
       const f = input.files && input.files[0];
       if (f) loadPhotoFile(f);
@@ -1100,6 +1247,7 @@ async function bootRenderer() {
   } catch (e) {
     showError('Yüzük listesi hazırlanamadı.', e);
   }
+  initCustom();
   if (state.srcW && scene) { try { scene.setSize(state.srcW, state.srcH); } catch { /* ignore */ } }
 }
 
@@ -1154,6 +1302,49 @@ function revealStage() {
     if (r.top >= head - 1 && r.bottom <= innerHeight + 1) return;
     el.frame.closest('.stage-shell')?.scrollIntoView({ block: 'start' });
   });
+}
+
+/** "Kendi yüzüğünü dene" (js/ui-custom.js): optional — the app works without it. */
+async function initCustom() {
+  if (!scene || !carousel) return;
+  try {
+    const m = await import('./ui-custom.js');
+    customFlow = m.createCustomFlow({
+      state,
+      setCustomRings,
+      refresh: (rec) => {
+        const i = customRings.findIndex((r) => r.id === rec.id);
+        if (i >= 0) customRings[i] = rec;
+        if (state.ringId !== rec.id) selectRing(rec.id, true);
+        else { applyRingToScene(); rerenderStill(); }
+        updateInfo(true);
+      },
+      openCamera: () => openCamera(state.facing),
+      loadPhoto: (f) => loadPhotoFile(f),
+      revealStage,
+      hasHand: () => state.mode === 'live' || (state.mode === 'photo' && state.photoLoaded),
+      info: () => { try { return scene?.getInfo?.() || null; } catch { return null; } },
+      catalog: () => ({ RINGS: rings.RINGS, METALS: rings.METALS }),
+      selectCatalog: (id) => { selectRing(id); revealStage(); },
+      thumbFor: (id) => document.querySelector(`.ring-card[data-ring="${CSS.escape(id)}"] .ring-thumb img`)?.getAttribute('src') || '',
+    });
+    customFlow.honestNote = m.HONEST_NOTE;
+    api.custom = customFlow;
+    api.customRings = () => customRings;
+    // entry point: a liquid-metal button under the collection header
+    const head = $('.card-collection .card-head');
+    if (head && !$('.cu-entry')) {
+      const wrap = document.createElement('div');
+      wrap.className = 'cu-entry';
+      wrap.innerHTML = '<button type="button" class="btn lm" data-action="custom-open"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Kendi yüzüğünü yükle</span></button>';
+      head.after(wrap);
+    }
+    document.addEventListener('click', (e) => { if (e.target.closest('[data-action="custom-open"]')) customFlow.open(); });
+    syncGridCustom();
+    syncCustomUi();
+  } catch (e) {
+    console.warn('kendi yüzüğün', e);
+  }
 }
 
 function initSizing() {
