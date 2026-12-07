@@ -3,12 +3,13 @@
 // (+x right, +y up, +z toward camera) by flipping y and z: three = (x, -y, -z). Two flips = a proper rotation,
 // so handedness is preserved.
 import * as THREE from 'three';
-import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments } from './rings.js';
+import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection } from './rings.js';
 
 const FIT_BASE = 1.02;          // ring inner diameter = finger width × 1.02 × fitEase (a ring is a hair bigger than the finger)
 const OCCLUDER_SCALE = 0.975;   // occluder radius relative to finger radius (keeps it safely inside the ring)
 const SHADOW_SCALE = 0.99;      // contact-shadow shell radius relative to finger radius (in front of occluder)
 const MAX_BUFFER = 2048;        // cap on drawing-buffer long side
+const SKIN_REFLECTION = 0.5;    // how strongly polished metal mirrors the finger along the finger axis (0..1)
 
 export function createTryOnScene(canvas) {
   const renderer = new THREE.WebGLRenderer({
@@ -149,6 +150,8 @@ export function createTryOnScene(canvas) {
       root.matrix.makeBasis(vX, vA, vN).scale(vS).setPosition(pose.center.x, -pose.center.y, 0);
       root.matrixWorldNeedsUpdate = true;
       root.visible = true;
+      // metal reflects the finger (skin tone) for reflection directions along the finger axis (view space == world here)
+      setSkinReflection(vA.x, vA.y, vA.z, SKIN_REFLECTION);
       info.pxPerMm = pxPerMm;
       info.visible = true;
     } else {

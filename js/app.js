@@ -11,6 +11,7 @@ import { attachLensSeg, initButtons, setLoading } from './ui-glass.js';
 import { initNav } from './ui-nav.js';
 import { createRingCarousel } from './ui-carousel.js';
 import { initHalftoneFooter } from './ui-footer.js';
+import { createSizingFlow } from './ui-sizing.js';
 
 /* ------------------------------------------------------------------ config */
 const params = new URLSearchParams(location.search);
@@ -30,7 +31,7 @@ const FINGERS = [
   { id: 'ring', short: 'Yüzük', label: 'Yüzük parmağı' },
   { id: 'pinky', short: 'Serçe', label: 'Serçe parmağı' },
 ];
-const STONE_SHAPES = { round: 'yuvarlak', oval: 'oval', princess: 'prenses', emerald: 'zümrüt kesim' };
+const STONE_SHAPES = { round: 'yuvarlak', oval: 'oval', princess: 'prenses', emerald: 'zümrüt kesim', pear: 'damla', marquise: 'markiz', cushion: 'yastık', baguette: 'baget' };
 const HAND_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
   [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
@@ -66,6 +67,7 @@ const el = {
   info: $('#info'), modal: $('#snap-modal'), snapImg: $('#snap-img'), snapDownload: $('#snap-download'),
   carousel: $('#ring-carousel'), rcDots: $('#rc-dots'), rcPrev: $('#rc-prev'), rcNext: $('#rc-next'), rcLive: $('#rc-live'),
   btnOpenCamera: $('#btn-open-camera'), footer: $('#alt'),
+  sizeSource: $('#size-source'), catList: $('#cat-list'), guide: $('#guide'), szModal: $('#sizing-modal'), szHud: $('#sz-hud'),
 };
 let carousel = null;     // ui-carousel instance (ring picker)
 
@@ -79,6 +81,10 @@ const state = {
   metal: null,            // effective metal (defaults to the ring's own metal)
   finger: 'ring',
   size: null,             // Turkish size number, null = "Bilmiyorum"
+  sizeSource: 'default',  // 'manual' | 'auto' | 'default' (where state.size came from)
+  autoSize: null,         // last applied automatic measurement { size, range:[lo,hi], confidence, at }
+  category: null,         // ring category filter (null = Tümü)
+  query: '',              // navbar search text
   pose: null,
   photoLoaded: false,
   trackerReady: false,
@@ -91,6 +97,8 @@ const state = {
 };
 
 let tracker = null;
+let trackerModule = null;  // tracker.js namespace (measureWidth/createWorkCanvas for automatic sizing)
+let sizing = null;         // ui-sizing flow
 let scene = null;
 let rings = null;        // module namespace { RINGS, METALS, renderThumbnail, buildRing }
 let stream = null;
@@ -107,10 +115,16 @@ window.__tryon = api;
 try {
   const saved = JSON.parse(localStorage.getItem('yuzuk-deneme') || 'null');
   if (saved && FINGERS.some((f) => f.id === saved.finger)) state.finger = saved.finger;
-  if (saved && Number.isFinite(saved.size) && saved.size >= SIZE_MIN && saved.size <= SIZE_MAX) state.size = saved.size;
+  if (saved && Number.isFinite(saved.size) && saved.size >= SIZE_MIN && saved.size <= SIZE_MAX) {
+    state.size = saved.size;
+    state.sizeSource = saved.sizeSource === 'auto' ? 'auto' : 'manual';
+    if (state.sizeSource === 'auto' && saved.autoSize && Array.isArray(saved.autoSize.range)) state.autoSize = saved.autoSize;
+  }
 } catch { /* storage unavailable */ }
 function persist() {
-  try { localStorage.setItem('yuzuk-deneme', JSON.stringify({ finger: state.finger, size: state.size })); } catch { /* ignore */ }
+  try {
+    localStorage.setItem('yuzuk-deneme', JSON.stringify({ finger: state.finger, size: state.size, sizeSource: state.sizeSource, autoSize: state.autoSize }));
+  } catch { /* ignore */ }
 }
 
 const currentDiameter = () => fingerDiameterFor(state.size);
@@ -207,15 +221,15 @@ function buildSizeSelect() {
     s.append(new Option(`${row.size} numara · Ø ${fmt(row.diameterMm, 1)} mm`, String(row.size)));
   }
   s.value = state.size == null ? '' : String(state.size);
-  s.addEventListener('change', () => setSize(s.value === '' ? null : Number(s.value)));
+  s.addEventListener('change', () => setSize(s.value === '' ? null : Number(s.value), s.value === '' ? 'default' : 'manual'));
   el.sizeDec.addEventListener('click', () => stepSize(-1));
   el.sizeInc.addEventListener('click', () => stepSize(+1));
   updateSizeUi();
 }
 
 function stepSize(delta) {
-  if (state.size == null) setSize(diameterToSize(DEFAULT_DIAMETER_MM));
-  else setSize(clampSize(state.size + delta));
+  if (state.size == null) setSize(diameterToSize(DEFAULT_DIAMETER_MM), 'manual');
+  else setSize(clampSize(state.size + delta), 'manual');
 }
 
 function updateSizeUi() {
@@ -226,6 +240,18 @@ function updateSizeUi() {
     el.sizeReadout.innerHTML = `Ø ${fmt(DEFAULT_DIAMETER_MM, 1)} mm <span class="est">tahmini</span>`;
   } else {
     el.sizeReadout.textContent = `Ø ${fmt(sizeToDiameterMm(state.size), 1)} mm · çevre ${fmt(sizeToCircumferenceMm(state.size), 0)} mm`;
+  }
+  if (el.sizeSource) {
+    const src = state.size == null ? 'default' : state.sizeSource;
+    el.sizeSource.dataset.src = src;
+    const a = state.autoSize;
+    let t;
+    if (src === 'auto') {
+      t = 'Otomatik ölçüldü';
+      if (a && a.size === state.size && a.range && a.range[0] !== a.range[1]) t += ` · olası aralık ${a.range[0]}–${a.range[1]}`;
+    } else if (src === 'manual') t = 'Elle girildi';
+    else t = 'Varsayılan ölçü (ortalama parmak)';
+    el.sizeSource.textContent = t;
   }
 }
 
@@ -255,21 +281,62 @@ function buildRingPicker() {
 /* ------------------------------------------------------------------ collection search (navbar) */
 const normalize = (t) => String(t || '').toLocaleLowerCase('tr').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i');
 function searchRings(query) {
+  state.query = String(query || '');
+  applyFilters();
+}
+function ringCategories() {
+  const cats = rings?.CATEGORIES;
+  if (!rings?.RINGS || !cats) return [];
+  const list = Array.isArray(cats) ? cats : Object.entries(cats).map(([id, c]) => (typeof c === 'string' ? { id, label: c } : { id, ...c }));
+  // only categories that actually have rings
+  return list.filter((c) => c && c.id && rings.RINGS.some((r) => r.category === c.id));
+}
+function buildCategoryChips() {
+  const box = el.catList;
+  if (!box) return;
+  const cats = ringCategories();
+  box.innerHTML = '';
+  if (cats.length < 2) { box.hidden = true; state.category = null; return; }
+  const mk = (id, label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cat-chip';
+    b.dataset.cat = id || '';
+    b.textContent = label;
+    b.setAttribute('aria-pressed', String((id || null) === state.category));
+    b.addEventListener('click', () => setCategory(id || null));
+    box.append(b);
+  };
+  mk('', 'Tümü');
+  for (const c of cats) mk(c.id, c.label || c.name || c.id);
+  box.hidden = false;
+}
+function setCategory(id) {
+  state.category = id;
+  for (const b of $$('.cat-chip', el.catList)) b.setAttribute('aria-pressed', String((b.dataset.cat || null) === id));
+  applyFilters();
+}
+function applyFilters() {
   if (!rings?.RINGS || !carousel) return;
-  const q = normalize(query).trim();
-  if (!q) {
+  const all = rings.RINGS;
+  const q = normalize(state.query).trim();
+  const cat = state.category;
+  if (!q && !cat) {
     carousel.setFilter(null);
-    el.ringCount.textContent = `${rings.RINGS.length} model`;
+    el.ringCount.textContent = `${all.length} model`;
     return;
   }
-  const words = q.split(/\s+/);
-  const hits = rings.RINGS.filter((r) => {
+  const words = q ? q.split(/\s+/) : [];
+  const catLabel = (id) => ringCategories().find((c) => c.id === id)?.label || '';
+  const hits = all.filter((r) => {
+    if (cat && r.category !== cat) return false;
+    if (!words.length) return true;
     const tags = r.stone ? `taş pırlanta ${STONE_SHAPES[r.stone.shape] || ''}` : 'alyans bant';
-    const hay = normalize([r.name, r.description, rings.METALS?.[r.metal]?.label, tags].join(' '));
+    const hay = normalize([r.name, r.description, rings.METALS?.[r.metal]?.label, tags, catLabel(r.category)].join(' '));
     return words.every((w) => hay.includes(w));
   });
   carousel.setFilter(hits.map((r) => r.id));
-  el.ringCount.textContent = hits.length ? `${hits.length} / ${rings.RINGS.length} sonuç` : 'Sonuç yok';
+  el.ringCount.textContent = hits.length ? `${hits.length} / ${all.length} model` : 'Sonuç yok';
   if (hits.length && !hits.some((r) => r.id === state.ringId)) selectRing(hits[0].id);
 }
 function revealCollection() {
@@ -369,8 +436,10 @@ function setFinger(id) {
   if (state.mode === 'photo' && state.photoLoaded) runPhotoDetect();
 }
 
-function setSize(size) {
+function setSize(size, source = 'manual') {
   state.size = size == null ? null : clampSize(size);
+  state.sizeSource = state.size == null ? 'default' : source;
+  if (state.sizeSource !== 'auto') state.autoSize = null;
   updateSizeUi();
   persist();
   rerenderStill();
@@ -389,6 +458,7 @@ function setSource(w, h) {
   state.srcW = w; state.srcH = h;
   try { scene?.setSize(w, h); } catch (e) { console.error('scene.setSize hata', e); }
   if (DEBUG) { el.debug.width = w; el.debug.height = h; }
+  if (el.guide) { el.guide.width = w; el.guide.height = h; }
 }
 
 function render() {
@@ -486,6 +556,12 @@ function afterFrame(pose) {
   state.pose = pose || null;
   render();
   updateInfo();
+  if (sizing?.active) {
+    // the sizing HUD gives its own guidance
+    setHint('', true);
+    if (state.mode === 'live') sizing.onLiveFrame(state.pose);
+    return;
+  }
   const h = computeHint(state.pose);
   setHint(h, state.mode === 'photo');
 }
@@ -508,6 +584,7 @@ function openCamera(facing = state.facing) {
     return Promise.resolve(false);
   }
   stopStream();
+  if (!sizing?.active) sizing?.clearGuide();
   setBusy('Kamera açılıyor…');
   setLoading(el.btnOpenCamera, true);
   let p;
@@ -675,6 +752,7 @@ async function loadPhotoFile(file) {
   }
   const token = ++photoToken;
   stopStream();
+  if (!sizing?.active) sizing?.clearGuide();
   setBusy('Fotoğraf hazırlanıyor…');
   let bmp;
   try {
@@ -709,7 +787,7 @@ async function loadPhotoFile(file) {
 }
 
 let pendingPhotoDetect = false;
-async function runPhotoDetect() {
+async function runPhotoDetect(retried = false) {
   if (!(state.mode === 'photo' && state.photoLoaded)) return;
   if (!state.trackerReady) {
     pendingPhotoDetect = true;
@@ -732,6 +810,12 @@ async function runPhotoDetect() {
     console.error('tracker.detect hata', e);
   }
   if (token !== photoToken) return;
+  if (!pose && !retried && tracker?.recovering) {
+    // the tracker is rebuilding its GPU/WASM context: give it a moment and try once more
+    await new Promise((r) => setTimeout(r, 1500));
+    if (token !== photoToken) return;
+    return runPhotoDetect(true);
+  }
   setBusy(null);
   afterFrame(pose);
   updateInfo(true);
@@ -801,7 +885,7 @@ function bindEvents() {
     else if (a === 'snapshot') takeSnapshot();
     else if (a === 'close-modal') closeModal();
   });
-  for (const input of $$('input[type="file"]')) {
+  for (const input of $$('input[type="file"]:not([data-file="sizing"])')) {
     input.addEventListener('change', () => {
       const f = input.files && input.files[0];
       if (f) loadPhotoFile(f);
@@ -860,6 +944,7 @@ async function bootRenderer() {
   }
   try {
     buildRingPicker();
+    try { buildCategoryChips(); } catch (e) { console.warn('kategoriler', e); if (el.catList) el.catList.hidden = true; }
     buildMetalChips();
     if (rings.RINGS?.length) selectRing(rings.RINGS[0].id);
   } catch (e) {
@@ -874,6 +959,7 @@ async function bootTracker() {
   }, 6000);
   try {
     const tm = await import(moduleUrl('tracker'));
+    trackerModule = tm;
     tracker = await tm.createTracker();
     api.tracker = tracker;
     state.trackerReady = true;
@@ -887,7 +973,14 @@ async function bootTracker() {
     setStatus('error', 'Hata');
     el.loader.classList.add('done');
     setBusy(null);
-    showError('El takip modeli yüklenemedi. İnternet bağlantınızı kontrol edip sayfayı yenileyin; sorun sürerse farklı bir tarayıcı deneyin.', e);
+    const code = e?.code;
+    if (code === 'WASM_BLOCKED') {
+      showError('El takip modeli bu sayfada çalıştırılamıyor: barındırma ortamı ya da tarayıcı güvenlik ayarları WebAssembly kullanımını engelliyor. Sayfayı doğrudan kendi adresinden açmayı ya da güncel bir Chrome, Safari veya Edge kullanmayı deneyin.', e);
+    } else if (code === 'WASM_UNAVAILABLE') {
+      showError('Tarayıcınız el takibi için gereken WebAssembly desteğine sahip değil. Güncel bir Chrome, Safari, Edge veya Firefox ile tekrar deneyin.', e);
+    } else {
+      showError('El takip modeli yüklenemedi. İnternet bağlantınızı kontrol edip sayfayı yenileyin; sorun sürerse farklı bir tarayıcı deneyin.', e);
+    }
     resolveReady(false);
   } finally {
     clearTimeout(slowTimer);
@@ -903,10 +996,34 @@ function bootUi() {
   try { initHalftoneFooter(el.footer); } catch (e) { console.warn('footer', e); }
 }
 
+function initSizing() {
+  if (!el.szModal || !el.szHud || !el.guide) { $('#btn-auto-size')?.setAttribute('hidden', ''); return; }
+  sizing = createSizingFlow({
+    state,
+    els: { modal: el.szModal, hud: el.szHud, guide: el.guide, video: el.video, photo: el.photo, stage: el.stage },
+    openCamera: (facing) => openCamera(facing),
+    loadPhoto: (file) => loadPhotoFile(file),
+    trackerModule: () => trackerModule,
+    tracker: () => (state.trackerReady ? tracker : null),
+    setBusy,
+    setActive: (on) => { el.frame.classList.toggle('is-sizing', on); if (on) setHint('', true); },
+    applySize: (size, r) => {
+      state.autoSize = { size, range: r.range, confidence: r.confidence, at: r.at || Date.now() };
+      setSize(size, 'auto');
+      if (r.finger && r.finger !== state.finger) setFinger(r.finger);
+    },
+  });
+  api.sizing = sizing;
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-action="sizing-open"]')) sizing.open();
+  });
+}
+
 function boot() {
   buildFingerButtons();
   buildSizeSelect();
   bindEvents();
+  try { initSizing(); } catch (e) { console.warn('otomatik ölçü', e); }
   bootUi();
   setPromptAspect();
   updateModeUi();

@@ -15,6 +15,8 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
   let list = [];        // visible card elements (filter)
   let pos = 0, active = 0;
   let emptyEl = null;
+  let counter = null;   // "3 / 20" when there are too many items for dots
+  const COUNTER_OVER = 10;
 
   const n = () => list.length;
   const wrap = (o) => { const m = n(); if (!m) return 0; o = ((o % m) + m) % m; return o > m / 2 ? o - m : o; };
@@ -49,10 +51,19 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
     });
     for (const el of cards) if (!list.includes(el)) { el.classList.remove('is-active'); el.setAttribute('aria-pressed', 'false'); el.tabIndex = -1; }
     const id = list[active]?.dataset.ring;
+    // many items: a compact "3 / 20" counter instead of a row of dots
+    const compact = n() > COUNTER_OVER;
+    dots.classList.toggle('is-count', compact);
     for (const d of dots.children) {
-      d.hidden = !list.some((el) => el.dataset.ring === d.dataset.ring);
+      if (d === counter) continue;
+      d.hidden = compact || !list.some((el) => el.dataset.ring === d.dataset.ring);
       d.setAttribute('aria-current', String(d.dataset.ring === id));
     }
+    if (compact) {
+      if (!counter) { counter = document.createElement('span'); counter.className = 'rc-count'; counter.setAttribute('aria-hidden', 'true'); }
+      if (counter.parentNode !== dots) dots.append(counter);
+      counter.textContent = `${active + 1} / ${n()}`;
+    } else counter?.remove();
     if (announce && live && list[active]) live.textContent = `${active + 1} / ${n()}: ${list[active].dataset.name}`;
   }
 
