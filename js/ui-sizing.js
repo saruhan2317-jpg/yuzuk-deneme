@@ -16,6 +16,12 @@ import { fmt } from './sizes.js';
 const LS_KEY = 'yuzuk-deneme-ref';
 const LIVE_TIMEOUT_MS = 45000;
 const FRAME_GAP_MS = 90;
+// reference-only detection while no hand is in view: throttled, on a downscaled frame, so the customer
+// gets "Referans bulundu" before the hand step without slowing the try-on loop on phones
+const REF_ONLY_GAP_MS = 400;
+const REF_ONLY_MAX_DIM = 480;
+const REF_SEEN_TTL_MS = 1500;     // a found reference stays "found" this long without a new hit
+const REF_TIP_AFTER_MS = 6000;    // then suggest checking the selected reference type
 
 const FINGER_LABEL = { thumb: 'başparmak', index: 'işaret parmağı', middle: 'orta parmak', ring: 'yüzük parmağı', pinky: 'serçe parmağı' };
 const CONF_TEXT = { high: 'Ölçüm güveni: yüksek', medium: 'Ölçüm güveni: orta', low: 'Ölçüm güveni: düşük' };
@@ -134,7 +140,8 @@ export function createSizingFlow(host) {
     try { if (modal.open) modal.close(); } catch { /* ignore */ }
     modal.removeAttribute('open');
     modal.classList.remove('fallback-open');
-    try { lastFocus?.focus?.(); } catch { /* ignore */ }
+    // restoring focus must not scroll the page (it used to jump down to the size card, away from the stage)
+    try { lastFocus?.focus?.({ preventScroll: true }); } catch { /* ignore */ }
   }
   modal.addEventListener('cancel', (e) => { e.preventDefault(); closeModal(); });
   modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
@@ -164,15 +171,18 @@ export function createSizingFlow(host) {
     ctx.fillText(text, 0, 0.5 * s);
     ctx.restore();
   }
-  function drawGuide(an) {
+  function drawGuide(an, ds = 1) {
     sizeGuide();
     guide.hidden = false;
     const ctx = guide.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, guide.width, guide.height);
     if (!an) return;
+    // ds: analysis made on a frame downscaled by ds (reference-only pass) -> draw in full-frame pixels
+    if (ds !== 1) ctx.setTransform(1 / ds, 0, 0, 1 / ds, 0, 0);
     // source pixels per CSS pixel, so strokes and labels keep a readable on-screen size
     const cssW = guide.getBoundingClientRect().width || guide.width;
-    const s = Math.max(0.5, guide.width / Math.max(1, cssW));
+    const s = Math.max(0.5, guide.width / Math.max(1, cssW)) * ds;
     const r = an.ref;
     if (r && (r.ellipse || r.corners)) {
       const good = !!r.ok;
@@ -227,8 +237,8 @@ export function createSizingFlow(host) {
   function hudUpdate(st, progress, n, target) {
     setChip('ref', st.ref); setChip('flat', st.ref && st.flat); setChip('steady', st.ref && st.flat && st.edges && st.steady);
     let msg;
-    if (!st.hand) msg = 'Elinizi gösterin; parmaklarınızı hafifçe açın';
-    else if (!st.ref) msg = st.reason === 'ref-size' ? 'Bulunan nesnenin boyutu uyuşmuyor: doğru referans mı?' : refHint();
+    if (!st.hand) msg = st.ref ? refFoundHint() : (st.tip || placeHint());
+    else if (!st.ref) msg = st.reason === 'ref-size' ? 'Bulunan nesnenin boyutu uyuşmuyor: doğru referans mı?' : (st.tip || refHint());
     else if (!st.flat) msg = 'Telefonu tam üstten tutun, elinizi düz koyun';
     else if (!st.edges) msg = 'Parmaklarınızı biraz açın; parmak kenarı seçilemiyor';
     else if (!st.steady) msg = 'Sabit tutun…';
@@ -236,7 +246,16 @@ export function createSizingFlow(host) {
     if (hudMsg.textContent !== msg) hudMsg.textContent = msg;
     hudBar.style.width = `${Math.round(progress * 100)}%`;
   }
-  const refHint = () => (Sizing.REFERENCES[refId].kind === 'card' ? 'Kart aranıyor: kartı elinizin yanına koyun' : 'Para aranıyor: parayı elinizin yanına koyun');
+  const isCard = () => Sizing.REFERENCES[refId].kind === 'card';
+  const refName = () => (isCard() ? 'kart' : `${Sizing.REFERENCES[refId].label} parası`);
+  const refHint = () => (isCard() ? 'Kart aranıyor: kartı elinizin yanına koyun' : 'Para aranıyor: parayı elinizin yanına koyun');
+  const placeHint = () => (isCard() ? 'Kartı düz zemine koyun; sonra elinizi yanına düz koyun' : `${Sizing.REFERENCES[refId].label} parasını düz zemine koyun; sonra elinizi yanına düz koyun`);
+  const refFoundHint = () => (isCard() ? 'Kart bulundu. Şimdi elinizi kartın yanına düz koyun' : 'Para bulundu. Şimdi elinizi paranın yanına düz koyun');
+  function refTip(now) {
+    if (!active || active.refSeenAt || now - active.started < REF_TIP_AFTER_MS) return null;
+    if (active.altSeen) return isCard() ? 'Görüntüde para var gibi; seçili referans kart. Gerekirse ✕ ile çıkıp referansı değiştirin' : `Görüntüde kart var gibi; seçili referans ${refName()}. Gerekirse ✕ ile çıkıp referansı değiştirin`;
+    return `Referans bulunamadı. Seçili referans: ${refName()}; tamamı görünsün, elinizden ayrı dursun`;
+  }
 
   /* ---------------------------------------------------------------- live */
   function makeSizer() {
@@ -256,10 +275,11 @@ export function createSizingFlow(host) {
   function startLive() {
     closeModal();
     result = null;
-    active = { kind: 'live', sizer: makeSizer(), started: performance.now(), busy: false, last: 0, reasons: {} };
+    active = { kind: 'live', sizer: makeSizer(), started: performance.now(), busy: false, last: 0, reasons: {}, refLast: 0, refSeenAt: 0, altLast: 0, altSeen: false };
     host.setActive(true);
     hud.hidden = false;
     hudUpdate({ hand: false }, 0, 0, active.sizer.target);
+    host.revealStage?.();
     // rear camera when there is one (hand on the table, phone above); user activation: call now
     const st = host.state;
     if (st.mode !== 'live' || st.facing !== 'environment') {
@@ -274,6 +294,7 @@ export function createSizingFlow(host) {
     if (st.mode !== 'live') return;
     if (now - active.started > LIVE_TIMEOUT_MS) { fail(topReason(active.reasons) || 'timeout', true); return; }
     if (now - active.last < FRAME_GAP_MS || !st.srcW || video.readyState < 2) return;
+    if (!pose) { refOnly(now); return; }
     active.last = now;
     active.busy = true;
     try {
@@ -281,8 +302,9 @@ export function createSizingFlow(host) {
       const r = active.sizer.feed({ imageData: img, source: video, pose, t: now });
       const reason = r.analysis.reason || (!r.status.flat ? 'not-level' : null);
       if (reason) active.reasons[reason] = (active.reasons[reason] || 0) + 1;
+      if (r.status.ref) active.refSeenAt = now;
       drawGuide(r.analysis);
-      hudUpdate(r.status, r.progress, active.sizer.samples.length, active.sizer.target);
+      hudUpdate({ ...r.status, tip: r.status.ref ? null : refTip(now) }, r.progress, active.sizer.samples.length, active.sizer.target);
       if (r.done && r.result) finish(r.result);
     } catch (e) {
       console.warn('sizing', e);
@@ -291,6 +313,41 @@ export function createSizingFlow(host) {
     }
   }
   const topReason = (m) => Object.entries(m).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+
+  /** No hand in view: look for the reference alone (no landmarks), throttled and on a downscaled frame. */
+  function refOnly(now) {
+    const st = host.state;
+    if (now - active.refLast < REF_ONLY_GAP_MS) {
+      // keep the "found" state for a moment between detections
+      if (!active.refSeenAt || now - active.refSeenAt > REF_SEEN_TTL_MS) hudUpdate({ hand: false, ref: false, tip: refTip(now) }, active.sizer.samples.length / active.sizer.target, 0, active.sizer.target);
+      return;
+    }
+    active.refLast = now;
+    active.busy = true;
+    try {
+      const k = Math.min(1, REF_ONLY_MAX_DIM / Math.max(st.srcW, st.srcH));
+      const w = Math.max(16, Math.round(st.srcW * k)), h = Math.max(16, Math.round(st.srcH * k));
+      const img = grab(video, w, h);
+      const t0 = performance.now();
+      const r = Sizing.detectReference(img, { ref: Sizing.REFERENCES[refId] });
+      // after a few seconds without the chosen reference, check whether the other kind is what lies there
+      if (!r.ok && !active.altSeen && now - active.started > REF_TIP_AFTER_MS - 1500 && now - active.altLast > 1500 && !isCard()) {
+        active.altLast = now;
+        const alt = Sizing.detectReference(img, { ref: Sizing.REFERENCES.card });
+        if (alt.ok) active.altSeen = true;
+      }
+      active.refMs = performance.now() - t0;
+      if (r.ok) active.refSeenAt = now;
+      const seen = !!active.refSeenAt && now - active.refSeenAt <= REF_SEEN_TTL_MS;
+      if (r.ok) drawGuide({ ref: r, overlay: {} }, k);
+      else if (!seen) drawGuide(null);
+      hudUpdate({ hand: false, ref: seen, tip: seen ? null : refTip(now) }, active.sizer.samples.length / active.sizer.target, 0, active.sizer.target);
+    } catch (e) {
+      console.warn('sizing ref', e);
+    } finally {
+      if (active) active.busy = false;
+    }
+  }
 
   /* ---------------------------------------------------------------- photo */
   async function startPhoto(file) {
@@ -412,5 +469,7 @@ export function createSizingFlow(host) {
     get active() { return !!active; },
     get result() { return result; },
     get refId() { return refId; },
+    /** test hook: last reference-only detection time (ms) */
+    get refMs() { return active?.refMs ?? null; },
   };
 }

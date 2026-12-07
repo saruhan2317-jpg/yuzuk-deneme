@@ -5,7 +5,8 @@
 // createRingCarousel({ root, ring, dots, prev, next, live, onSelect })
 //   .setItems([{ id, name, sub, title }])   builds .ring-card buttons (with .ring-thumb / .ring-name / .ring-sub)
 //   .setActive(id)                          programmatic, no onSelect
-//   .setFilter(ids | null)                  show only these ids (search); returns visible count
+//   .setFilter(ids | null, {keepActive})    show only these ids (search / category); returns visible count;
+//                                           keepActive:false starts at the first visible item
 //   .relayout()
 
 const reducedMq = matchMedia('(prefers-reduced-motion: reduce)');
@@ -115,53 +116,111 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
     goTo(i, false);
   }
 
-  function setFilter(ids) {
+  function setFilter(ids, { keepActive = true } = {}) {
     const keep = ids ? new Set(ids) : null;
     const activeId = list[active]?.dataset.ring;
     list = cards.filter((el) => !keep || keep.has(el.dataset.ring));
-    const i = list.findIndex((el) => el.dataset.ring === activeId);
+    const i = keepActive ? list.findIndex((el) => el.dataset.ring === activeId) : -1;
     active = i >= 0 ? i : 0;
+    g = null; root.classList.remove('dragging');
     pos = active;
     for (const el of list) el._o = undefined;
     if (!list.length) {
       if (!emptyEl) { emptyEl = document.createElement('p'); emptyEl.className = 'rc-empty'; emptyEl.textContent = 'Aramanızla eşleşen yüzük yok'; }
       root.append(emptyEl);
     } else emptyEl?.remove();
-    layout();
+    still();
     syncActive(false);
     return list.length;
   }
 
-  /* ---------------------------------------------------- input */
-  let sx = 0, sp = 0, dragging = false, moved = 0, pid = null, suppressClick = false;
+  /* ---------------------------------------------------- input
+   * Touch / pen / mouse drag with a direction lock: a mostly vertical gesture is left to the browser
+   * (page scroll, touch-action: pan-y) and never moves the carousel. A horizontal swipe moves exactly
+   * one card; a fast flick at most MAX_FLICK cards. Taps are resolved geometrically (front card vs.
+   * left / right side card) instead of trusting DOM hit-testing of preserve-3d transformed cards, which
+   * is unreliable in WebKit (a card further back can swallow a tap meant for the front card). */
+  const SLOP = 10;          // px before a gesture is classified (tap / horizontal / vertical)
+  const MAX_FLICK = 3;
+  let g = null;             // { id, x0, y0, sp, dir:null|'x'|'y', track:[{x,t}] }
+  let suppressClick = false, suppressTimer = 0;
+  const swallowNextClick = () => { suppressClick = true; clearTimeout(suppressTimer); suppressTimer = setTimeout(() => { suppressClick = false; }, 400); };
+  // rubber band: follow the finger for one card, then resist so a long drag does not race through the list
+  const band = (r) => { const a = Math.abs(r); return Math.sign(r) * (a <= 1 ? a : 1 + (a - 1) * 0.35); };
+
   root.addEventListener('pointerdown', (e) => {
-    if (e.button > 0 || !n()) return;
-    dragging = true; moved = 0; sx = e.clientX; sp = pos; pid = e.pointerId;
+    if ((e.pointerType === 'mouse' && e.button !== 0) || !n() || g) return;
+    if (e.target.closest?.('.rc-empty')) return;
+    g = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, sp: pos, dir: null, track: [{ x: e.clientX, t: e.timeStamp }] };
   });
   root.addEventListener('pointermove', (e) => {
-    if (!dragging || e.pointerId !== pid) return;
-    const dx = e.clientX - sx;
-    if (moved < 6 && Math.abs(dx) >= 6) {
-      try { root.setPointerCapture(pid); } catch { /* ignore */ }
+    if (!g || e.pointerId !== g.id) return;
+    const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+    if (!g.dir) {
+      if (Math.hypot(dx, dy) < SLOP) return;
+      g.dir = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+      if (g.dir === 'y') return;            // vertical: the page scrolls, the carousel stays put
+      try { root.setPointerCapture(g.id); } catch { /* ignore */ }
       root.classList.add('dragging');
     }
-    moved = Math.max(moved, Math.abs(dx));
-    if (moved >= 6) { pos = sp - dx / stepPx(); layout(); }
+    if (g.dir !== 'x') return;
+    g.track.push({ x: e.clientX, t: e.timeStamp });
+    if (g.track.length > 8) g.track.shift();
+    pos = g.sp - band(dx / stepPx());
+    layout();
   });
-  const end = () => {
-    if (!dragging) return;
-    dragging = false;
+  const finish = (e, cancelled) => {
+    if (!g || e.pointerId !== g.id) return;
+    const s = g; g = null;
     root.classList.remove('dragging');
-    if (moved >= 6) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 0); goTo(Math.round(pos)); }
+    if (s.dir === 'x') {
+      swallowNextClick();
+      const dx = e.clientX - s.x0;
+      if (cancelled) { goTo(Math.round(s.sp), false); return; }
+      // release velocity over the last ~100 ms (px/ms)
+      const tr = s.track.filter((p) => e.timeStamp - p.t < 120);
+      const p0 = tr[0] || s.track[0];
+      const dt = Math.max(1, e.timeStamp - p0.t);
+      // release velocity, or the whole gesture's mean speed for a short flick (coalesced / late touchend)
+      const total = Math.max(1, e.timeStamp - s.t0);
+      const v = Math.max(Math.abs(e.clientX - p0.x) / dt, total < 260 ? Math.abs(dx) / total : 0);
+      const thr = Math.max(24, stepPx() * 0.2);
+      if (Math.abs(dx) < thr && v < 0.35) { goTo(Math.round(s.sp), false); return; }   // too short: snap back
+      let k = 1;                 // an ordinary swipe: exactly one card
+      if (v > 1.6) k = 2;        // a deliberate fast flick: a few, never more than MAX_FLICK
+      if (v > 2.6) k = 3;
+      k = Math.min(k, MAX_FLICK, Math.max(1, n() - 1));
+      goTo(active + (dx < 0 ? k : -k));
+      return;
+    }
+    if (cancelled || s.dir === 'y') return;
+    // a tap (pointer never left the slop circle)
+    swallowNextClick();
+    tapAt(e.clientX);
   };
-  root.addEventListener('pointerup', end);
-  root.addEventListener('pointercancel', end);
-  // a tap (no drag) arrives as a click on the card itself
+  root.addEventListener('pointerup', (e) => finish(e, false));
+  root.addEventListener('pointercancel', (e) => finish(e, true));
+
+  /** tap at viewport x: front card selects itself, a side card comes to the front and is selected */
+  function tapAt(x) {
+    if (!n()) return;
+    const r = root.getBoundingClientRect();
+    const cw = list[active]?.offsetWidth || 140;
+    const off = x - (r.left + r.width / 2);
+    let o = 0;
+    if (Math.abs(off) > cw * 0.5) o = Math.sign(off) * Math.min(2, Math.max(1, Math.round((Math.abs(off) - cw * 0.5) / stepPx() + 0.5)));
+    if (n() < 2) o = 0;
+    if (o === 0) { syncActive(true); onSelect?.(list[active].dataset.ring); return; }
+    goTo(active + o);
+  }
+  // keyboard activation (Enter / Space on a focused card) still arrives as a click; pointer taps were handled above
   ring.addEventListener('click', (e) => {
+    if (suppressClick) { suppressClick = false; e.preventDefault(); return; }
     const card = e.target.closest('.ring-card');
-    if (!card || suppressClick) return;
+    if (!card) return;
     const i = list.indexOf(card);
-    if (i >= 0 && i !== active) goTo(i);
+    if (i < 0) return;
+    if (i !== active) goTo(i); else onSelect?.(card.dataset.ring);
   });
   root.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft') { e.preventDefault(); goTo(active - 1); }
@@ -179,8 +238,12 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
   }, { passive: false });
   prev?.addEventListener('click', () => goTo(active - 1));
   next?.addEventListener('click', () => goTo(active + 1));
-  addEventListener('resize', layout);
-  if (typeof ResizeObserver === 'function') new ResizeObserver(layout).observe(root);
+  // never let a programmatic re-layout (resize, thumbnails, filter) animate cards across the stage
+  const still = () => { root.classList.add('no-anim'); layout(); requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('no-anim'))); };
+  let lastW = 0;
+  const onResize = () => { const w = root.clientWidth; if (w === lastW) return; lastW = w; still(); };
+  addEventListener('resize', onResize);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(onResize).observe(root);
 
-  return { setItems, setActive, setFilter, relayout: layout, get activeId() { return list[active]?.dataset.ring || null; } };
+  return { setItems, setActive, setFilter, relayout: layout, get activeId() { return list[active]?.dataset.ring || null; }, get index() { return active; }, get count() { return n(); } };
 }

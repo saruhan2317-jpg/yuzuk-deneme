@@ -27,7 +27,8 @@
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", Georgia, "Times New Roman", serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --stage-max-h: 56vh;
+  /* phones: the stage takes the full width unless that would push the controls below the fold */
+  --stage-max-h: min(72vh, calc(100vh - 180px));
   --head-h: 64px;
   --ease: cubic-bezier(.2, .7, .2, 1);
   --ease-out: cubic-bezier(.2, .8, .2, 1);
@@ -36,10 +37,18 @@
   --lm-accent: #e8cf9c;
   color-scheme: dark;
 }
-@supports (height: 1svh) { :root { --stage-max-h: 56svh; } }
+@supports (height: 1svh) { :root { --stage-max-h: min(72svh, calc(100svh - var(--head-h) - 110px)); } }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: calc(var(--head-h) + 12px); }
+html {
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: calc(var(--head-h) + 12px);
+  /* the document can never scroll sideways (iOS ignores overflow on <body> for the viewport); hidden on
+     <html> is propagated to the viewport, so position: sticky keeps working */
+  overflow-x: hidden; overflow-x: clip;
+  /* no double-tap zoom (rapid taps on the carousel arrows used to zoom the page on iOS) and no 300 ms
+     delay; pinch zoom stays available */
+  touch-action: manipulation;
+}
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 body {
   margin: 0;
@@ -47,10 +56,11 @@ body {
   background: var(--bg);
   color: var(--text);
   font: 15px/1.5 var(--sans);
-  overflow-x: hidden;
+  overflow-x: clip;   /* clip, not hidden: hidden would make <body> a scroll container and break sticky */
   -webkit-font-smoothing: antialiased;
 }
 button, input, select { font-family: inherit; font-size: inherit; color: inherit; }
+a, button, label, select, input, summary, [role="button"] { touch-action: manipulation; }
 svg { width: 20px; height: 20px; flex: none; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .vh {
@@ -199,7 +209,8 @@ svg { width: 20px; height: 20px; flex: none; }
 /* =================================================================== stage in a glass frame */
 .stage-shell {
   position: relative; margin: 0 auto;
-  width: fit-content; max-width: 100%;
+  /* full column width at the source aspect ratio, unless the height cap (--stage-max-h) is reached */
+  width: min(100%, calc(var(--stage-max-h) * var(--ar) + 14px)); max-width: 100%;
   padding: 7px; border-radius: calc(var(--radius) + 2px);
   background: linear-gradient(180deg, rgba(255, 240, 215, .09), rgba(255, 240, 215, .025));
   box-shadow:
@@ -212,11 +223,11 @@ svg { width: 20px; height: 20px; flex: none; }
 .corner.bl { left: -3px; bottom: -3px; border-right: 0; border-top: 0; border-bottom-left-radius: 8px; }
 .corner.br { right: -3px; bottom: -3px; border-left: 0; border-top: 0; border-bottom-right-radius: 8px; }
 
-.stage-area { display: flex; justify-content: center; align-items: center; min-width: 0; }
+.stage-area { min-width: 0; }
 .stage-frame {
   position: relative;
   aspect-ratio: var(--ar);
-  width: min(calc(100vw - 38px), calc(var(--stage-max-h) * var(--ar)));
+  width: 100%;
   border-radius: var(--radius-md);
   overflow: hidden;
   background:
@@ -478,7 +489,8 @@ svg { width: 20px; height: 20px; flex: none; }
   transition: transform 600ms cubic-bezier(.2, .8, .2, 1), opacity 600ms ease, filter 600ms ease, box-shadow .3s;
   -webkit-tap-highlight-color: transparent;
 }
-.rc.dragging .ring-card { transition: none; }
+.rc.dragging .ring-card, .rc.no-anim .ring-card { transition: none; }
+.rc img { -webkit-touch-callout: none; pointer-events: none; }
 .ring-card.is-active {
   background: linear-gradient(180deg, rgba(255, 244, 224, .12), rgba(255, 244, 224, .03)), rgba(36, 29, 22, .96);
   box-shadow: inset 0 1px 0 rgba(255, 244, 224, .3), inset 0 0 0 1.5px rgba(232, 207, 156, .65), 0 26px 46px -18px rgba(0, 0, 0, .95), 0 0 30px -10px rgba(232, 207, 156, .4);
@@ -497,7 +509,9 @@ svg { width: 20px; height: 20px; flex: none; }
 }
 .ring-sub { font-size: .68rem; letter-spacing: .06em; text-transform: uppercase; color: var(--gold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity .3s; }
 .ring-card:not(.is-active) .ring-sub { opacity: 0; }
-.rc-ctrl { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 2px; }
+.rc-ctrl { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 2px; }
+.rc-ctrl .icon-btn { width: 46px; height: 46px; }   /* >= 44 px targets: the main way through 23 rings on a phone */
+.rc-ctrl .icon-btn svg { width: 20px; height: 20px; }
 .rc-dots { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
 .rc-dots button {
   position: relative; width: 8px; height: 8px; border-radius: 50%; border: 0; padding: 0; cursor: pointer;
@@ -662,7 +676,7 @@ svg { width: 20px; height: 20px; flex: none; }
 /* category chips above the carousel */
 .cat-chips {
   display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
-  margin: 0 -4px 6px; padding: 2px 4px 4px; scroll-padding: 0 4px;
+  margin: 0 0 6px; padding: 2px 16px 4px; scroll-padding: 0 16px; touch-action: manipulation;
   -webkit-mask: linear-gradient(90deg, #000 calc(100% - 22px), transparent); mask: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
 }
 .cat-chips::-webkit-scrollbar { display: none; }
@@ -677,7 +691,7 @@ svg { width: 20px; height: 20px; flex: none; }
   color: var(--gold-ink); background: linear-gradient(180deg, var(--gold-hi), var(--gold));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), 0 4px 14px -6px rgba(216, 191, 142, .6);
 }
-.cat-chips:last-child { margin-right: 0; }
+
 
 /* carousel: compact counter for long lists */
 .rc-dots.is-count { min-width: 64px; }
@@ -836,7 +850,6 @@ svg { width: 20px; height: 20px; flex: none; }
   .hero-copy .eyebrow { flex-basis: 100%; }
   .hero-title { font-size: 2.35rem; margin: 2px 0 0; }
   .hero-lede { display: block; margin: 0; max-width: 40ch; font-size: .9rem; }
-  .stage-frame { width: min(calc(100vw - 520px), calc(var(--stage-max-h) * var(--ar))); }
   .empty-actions { flex-direction: row; width: auto; }
   .empty-title { font-size: 1.9rem; }
   .how { padding: 56px 24px 64px; }
@@ -847,7 +860,6 @@ svg { width: 20px; height: 20px; flex: none; }
 @media (min-width: 900px) and (max-width: 1240px) { .hwf-rule { margin-left: 24px; margin-right: 24px; } }
 @media (min-width: 1200px) {
   .layout { grid-template-columns: minmax(0, 1fr) 420px; }
-  .stage-frame { width: min(calc(100vw - 560px), 1240px - 470px, calc(var(--stage-max-h) * var(--ar))); }
 }
 @media (min-width: 900px) and (max-height: 620px) {
   :root { --stage-max-h: calc(100vh - 210px); }
@@ -858,4 +870,26 @@ svg { width: 20px; height: 20px; flex: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .loader-bar > span { width: 100%; opacity: .5; transform: none; }
+}
+
+/* =================================================================== touch-device fixes (iOS Safari) */
+/* inputs below 16 px make iOS zoom the page on focus and never zoom back (page looked shifted / cut off) */
+input, select, textarea, .gn-search input, .stepper select { font-size: 16px; }
+/* :hover sticks after a tap on touch screens: keep the resting look there */
+@media (hover: none) {
+  .cat-chip:hover:not([aria-pressed="true"]) { color: var(--text-dim); box-shadow: inset 0 0 0 1px var(--line); }
+  .chip:hover:not([aria-pressed="true"]) { color: var(--text-dim); box-shadow: inset 0 0 0 1px var(--line); }
+  .icon-btn:not(.on-media):hover { border-color: var(--line-strong); background-color: transparent; }
+  .seg-btn:hover:not([aria-pressed="true"]) { color: var(--text-faint); }
+}
+/* live automatic sizing on phones: let the camera picture use (almost) the whole screen height */
+@media (max-width: 899px) {
+  .stage-col.is-sizing { --stage-max-h: calc(100vh - var(--head-h) - 24px); }
+  @supports (height: 1svh) { .stage-col.is-sizing { --stage-max-h: calc(100svh - var(--head-h) - 24px); } }
+}
+/* 320 px: the source switch + snapshot button were 1 px wider than the screen (horizontal scroll on iOS) */
+@media (max-width: 345px) {
+  .toolbar .seg-btn svg { display: none; }
+  .toolbar .seg-btn { padding: 0 12px; }
+  .toolbar .snap-btn { min-width: 0; padding: 0 12px; }
 }

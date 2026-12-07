@@ -312,18 +312,22 @@ function buildCategoryChips() {
   box.hidden = false;
 }
 function setCategory(id) {
+  const changed = state.category !== id;
   state.category = id;
   for (const b of $$('.cat-chip', el.catList)) b.setAttribute('aria-pressed', String((b.dataset.cat || null) === id));
-  applyFilters();
+  // predictable: a new category starts at its first ring and tries it on; re-tapping the chip changes nothing
+  if (changed) applyFilters(true);
 }
-function applyFilters() {
+/** @param {boolean} startAtFirst  category change: show the category from its first ring and select it */
+function applyFilters(startAtFirst = false) {
   if (!rings?.RINGS || !carousel) return;
   const all = rings.RINGS;
   const q = normalize(state.query).trim();
   const cat = state.category;
   if (!q && !cat) {
-    carousel.setFilter(null);
+    carousel.setFilter(null, { keepActive: !startAtFirst });
     el.ringCount.textContent = `${all.length} model`;
+    if (startAtFirst && all.length) selectRing(all[0].id);
     return;
   }
   const words = q ? q.split(/\s+/) : [];
@@ -335,9 +339,9 @@ function applyFilters() {
     const hay = normalize([r.name, r.description, rings.METALS?.[r.metal]?.label, tags, catLabel(r.category)].join(' '));
     return words.every((w) => hay.includes(w));
   });
-  carousel.setFilter(hits.map((r) => r.id));
+  carousel.setFilter(hits.map((r) => r.id), { keepActive: !startAtFirst });
   el.ringCount.textContent = hits.length ? `${hits.length} / ${all.length} model` : 'Sonuç yok';
-  if (hits.length && !hits.some((r) => r.id === state.ringId)) selectRing(hits[0].id);
+  if (hits.length && (startAtFirst || !hits.some((r) => r.id === state.ringId))) selectRing(hits[0].id);
 }
 function revealCollection() {
   if (matchMedia('(min-width: 900px)').matches) { el.carousel.focus({ preventScroll: true }); return; }
@@ -405,6 +409,7 @@ function applyRingToScene() {
 function selectRing(id) {
   const spec = rings.RINGS.find((r) => r.id === id);
   if (!spec) return;
+  if (id === state.ringId) { carousel?.setActive(id); return; }   // already on: keep the metal choice, no re-render
   state.ringId = id;
   state.metal = spec.metal;
   carousel?.setActive(id);
@@ -870,7 +875,7 @@ function closeModal() {
   try { if (typeof d.close === 'function' && d.open) d.close(); } catch { /* ignore */ }
   d.removeAttribute('open');
   d.classList.remove('fallback-open');
-  try { lastFocus?.focus?.(); } catch { /* ignore */ }
+  try { lastFocus?.focus?.({ preventScroll: true }); } catch { /* ignore */ }
 }
 
 /* ------------------------------------------------------------------ events */
@@ -922,6 +927,10 @@ function bindEvents() {
     else if (state.mode === 'live' && stream) { safeReset(); startLoop(); }
   });
   window.addEventListener('pagehide', () => { stopStream(); });
+  el.video.addEventListener('resize', () => {
+    const v = el.video;
+    if (state.mode === 'live' && v.videoWidth && (v.videoWidth !== state.srcW || v.videoHeight !== state.srcH)) { setSource(v.videoWidth, v.videoHeight); safeReset(); }
+  });
   window.addEventListener('resize', () => { if (state.mode !== 'live' && !state.photoLoaded) setPromptAspect(); });
 }
 
@@ -996,6 +1005,16 @@ function bootUi() {
   try { initHalftoneFooter(el.footer); } catch (e) { console.warn('footer', e); }
 }
 
+/** Bring the stage into view (live sizing starts from the size card further down the page). */
+function revealStage() {
+  requestAnimationFrame(() => {
+    const r = el.frame.getBoundingClientRect();
+    const head = document.querySelector('.site-head')?.getBoundingClientRect().bottom || 0;
+    if (r.top >= head - 1 && r.bottom <= innerHeight + 1) return;
+    el.frame.closest('.stage-shell')?.scrollIntoView({ block: 'start' });
+  });
+}
+
 function initSizing() {
   if (!el.szModal || !el.szHud || !el.guide) { $('#btn-auto-size')?.setAttribute('hidden', ''); return; }
   sizing = createSizingFlow({
@@ -1006,7 +1025,8 @@ function initSizing() {
     trackerModule: () => trackerModule,
     tracker: () => (state.trackerReady ? tracker : null),
     setBusy,
-    setActive: (on) => { el.frame.classList.toggle('is-sizing', on); if (on) setHint('', true); },
+    setActive: (on) => { el.frame.classList.toggle('is-sizing', on); el.col.classList.toggle('is-sizing', on); if (on) setHint('', true); },
+    revealStage,
     applySize: (size, r) => {
       state.autoSize = { size, range: r.range, confidence: r.confidence, at: r.at || Date.now() };
       setSize(size, 'auto');
