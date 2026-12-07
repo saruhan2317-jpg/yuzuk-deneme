@@ -80,6 +80,11 @@ export const KNUCKLE_MAX_ADD_MM = 2.5;
 /** Assumed horizontal field of view of the long image side (phone main camera / webcam ≈ 60–70°). Only
  *  used to estimate the camera distance for the small finger-height correction. */
 export const ASSUMED_FOV_DEG = 66;
+/** Live / photo gates (see createSizer). A result with a wider range beats no result: only clearly
+ *  unusable input is refused. */
+export const MAX_TILT_DEG = 35;      // camera axis vs table normal, from the reference geometry
+export const FLAT_MIN_NZ = 0.55;     // |normal.z| of the hand (MediaPipe, noisy): < 0.55 = hand on its side (> 57°)
+export const FLAT_MAX_AZ = 0.7;      // |axis.z| of the finger: > 0.7 = finger points at the camera
 /** Edge height of a finger lying on a table, as a fraction of its width (widest point ≈ mid-depth). */
 const FINGER_EDGE_HEIGHT = 0.42;
 
@@ -447,6 +452,10 @@ export function applyH(H, p) {
  *  hand breadth ≈ 75–95 mm minus about one finger width). A reference whose size implies a palm outside
  *  this range is the wrong object (or the wrong coin was chosen). */
 export const PALM_MM = [48, 82];
+/** Card only: the card's aspect check already rejects other objects, so the palm check only has to catch
+ *  gross scale errors. The 2D landmark palm span shrinks when the hand is rotated or cupped, so a palm
+ *  outside PALM_MM but inside this band is accepted with lower confidence instead of refused. */
+export const PALM_MM_CARD = [38, 95];
 
 /** Colour distance between the inner disc of ellipse e and a YUV colour (skin check). */
 function discColourDist(img, e, yuv) {
@@ -881,110 +890,131 @@ export function detectCard(img, o = {}) {
   const mask = o.mask || buildMask(o, P);
   const E = o.E || edgeMap(P, mask, { kMed: 2.0, kTop: 0.04, minThr: 3 });
   if (E.n < 30) return { ok: false, reason: 'no-edges' };
-  const shortMin = ppm ? ref.heightMm * ppm * 0.55 * s : Math.min(w, h) * 0.06;
+  // plausible card size on the downscaled grid (short side min, long side max)
+  const shortMin = ppm ? ref.heightMm * ppm * 0.55 * s : Math.min(w, h) * 0.07;
   const longMax = ppm ? ref.widthMm * ppm * 1.8 * s : Math.max(w, h) * 0.95;
+  // focal length (full-res px) for the plane geometry: assumed FOV unless the caller knows better
+  const fFull = o.focalPx || (0.5 * Math.max(W, H)) / Math.tan(((ASSUMED_FOV_DEG / 2) * Math.PI) / 180);
+  const geo = { cx: W / 2, cy: H / 2, f: fFull };
 
-  // Hough (θ in [0, π), 1°; ρ 1 px)
-  const NT = 180, diag = Math.ceil(hyp(w, h)), NR = 2 * diag + 1;
-  const acc = new Float32Array(NT * NR);
-  const cosT = new Float32Array(NT), sinT = new Float32Array(NT);
-  for (let t = 0; t < NT; t++) { cosT[t] = Math.cos((t * Math.PI) / NT); sinT[t] = Math.sin((t * Math.PI) / NT); }
-  const thIdx = new Int16Array(E.n);
-  for (let i = 0; i < E.n; i++) {
-    let th = Math.atan2(E.dy[i], E.dx[i]);
-    if (th < 0) th += Math.PI;
-    if (th >= Math.PI) th -= Math.PI;
-    const ti = Math.round((th / Math.PI) * NT) % NT;
-    thIdx[i] = ti;
-    // contrast-weighted: a card edge is usually crisper than table texture (wood grain, cloth)
-    const wt = Math.min(4, E.m[i] / E.thr);
-    for (let dt = -3; dt <= 3; dt++) {
-      const t = (ti + dt + NT) % NT;
-      const rho = E.x[i] * cosT[t] + E.y[i] * sinT[t];
-      acc[t * NR + Math.round(rho) + diag] += wt;
-    }
-  }
-  // peaks
-  const peaks = [];
-  const minVotes = Math.max(12, shortMin * 0.5);
-  for (let t = 0; t < NT; t++) for (let r = 1; r < NR - 1; r++) {
-    const v = acc[t * NR + r];
-    if (v < minVotes) continue;
-    peaks.push({ t, r: r - diag, v });
-  }
-  peaks.sort((a, b) => b.v - a.v);
-  // strongest lines, but at most 14 per 10° band: a textured table (wood grain, tiles) must not use up
-  // the whole budget with parallel lines
-  const lines = [], perBand = new Uint8Array(18);
-  for (const p of peaks) {
-    if (lines.length >= 90) break;
-    const band = Math.floor(p.t / 10) % 18;
-    if (perBand[band] >= 14) continue;
-    if (lines.some((q) => angDiff(q.t, p.t, NT) <= 4 && Math.abs(q.r - p.r) <= 5)) continue;
-    lines.push(p); perBand[band]++;
-  }
-  // supported segments
-  const segs = [];
-  for (const L of lines) {
-    const seg = lineSegment(E, L, cosT[L.t], sinT[L.t], thIdx, NT, shortMin);
-    if (seg) segs.push(seg);
-  }
-  // quads
-  let best = null;
-  const quadsTried = [];
+  // 1) straight segments: region growing over thinned edges with a consistent orientation (LSD-like).
+  //    Wood grain / finger contours are curved or short and drop out; card sides, the magstripe and other
+  //    straight edges survive.
+  const segs0 = mergeCollinear(edgeSegments(E, Math.max(6, shortMin * 0.3)));
+  // an object outline separates two different colours; wood grain, cloth weave or printed lines have the
+  // same colour on both sides -> drop weak-step segments before the combinatorial search
+  for (const g of segs0) g.step = segStep(P, g);
+  const segs = segs0.filter((g) => g.step >= 7);
+  if (o.debugOut) { o.debugOut.s = s; o.debugOut.segs = segs.map((g) => ({ p0: g.p0, p1: g.p1, rms: +g.rms.toFixed(2), mag: +g.mag.toFixed(1) })); }
+  if (segs.length < 4) return { ok: false, reason: 'no-lines', debug: { segs: segs.length, n: E.n, thr: E.thr } };
+  const support = supportMap(E);
+  // 2) quads from two near-parallel pairs that cross at 55–125°, scored by direct edge support along all
+  //    four sides (rounded corners excluded), aspect ratio IN THE PLANE (perspective removed), an
+  //    object-vs-table colour step and size plausibility against the hand.
+  const pairs = [];
   for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) {
     const A = segs[i], B = segs[j];
-    if (angDiff(A.t, B.t, NT) > 12) continue;
+    if (axDiff(A.th, B.th) > 0.26) continue; // 15°
     const sep = Math.abs(sepDist(A, B));
     if (sep < shortMin || sep > longMax) continue;
-    for (let k = 0; k < segs.length; k++) for (let l = k + 1; l < segs.length; l++) {
+    // projections must overlap (opposite sides of one object)
+    const ta0 = A.t0, ta1 = A.t1;
+    const tb0 = B.p0.x * A.dir[0] + B.p0.y * A.dir[1], tb1 = B.p1.x * A.dir[0] + B.p1.y * A.dir[1];
+    const ov = Math.min(ta1, Math.max(tb0, tb1)) - Math.max(ta0, Math.min(tb0, tb1));
+    if (ov < 0.25 * Math.min(A.len, B.len)) continue;
+    pairs.push([i, j, sep, Math.min(A.step, B.step) * Math.sqrt(Math.min(A.len, B.len))]);
+  }
+  // strongest pairs first (crisp object outlines before table texture); bounded work on busy scenes
+  pairs.sort((p, q) => q[3] - p[3]);
+  if (pairs.length > 260) pairs.length = 260;
+  let best = null;
+  const cands = [];
+  let evals = 0;
+  const t0 = Date.now();
+  outer:
+  for (let a = 0; a < pairs.length; a++) {
+    const [i, j] = pairs[a];
+    for (let b = a + 1; b < pairs.length; b++) {
+      const [k, l] = pairs[b];
       if (k === i || k === j || l === i || l === j) continue;
-      const C = segs[k], D2 = segs[l];
-      if (angDiff(C.t, D2.t, NT) > 12) continue;
-      const cross = angDiff(A.t, C.t, NT);
-      if (cross < 62 || cross > 118) continue;
-      const sep2 = Math.abs(sepDist(C, D2));
-      if (sep2 < shortMin || sep2 > longMax) continue;
-      const q = evalQuad(A, B, C, D2, ASPECT, ppm ? ppm * s : null, ref, P);
+      const cross = axDiff(segs[i].th, segs[k].th);
+      if (cross < 0.96 || cross > 2.18) continue; // 55°..125°
+      if (++evals > 80000 || Date.now() - t0 > 350) break outer;
+      const q = scoreQuad(segs[i], segs[j], segs[k], segs[l], { ASPECT, ref, P, support, s, geo, ppmDs: ppm ? ppm * s : null, shortMin, longMax });
       if (!q) continue;
-      quadsTried.push(q);
+      cands.push(q);
       if (!best || q.score > best.score) best = q;
     }
   }
-  if (best) {
-    // a card's printing (chip, number rows) can form smaller inner quads: among the good candidates
-    // the one with the largest area is the card outline
-    const area = (c) => Math.abs(c.reduce((a, p, i) => { const q2 = c[(i + 1) % 4]; return a + p.x * q2.y - q2.x * p.y; }, 0)) / 2;
-    for (const q of quadsTried) if (q.score >= 0.75 * best.score && area(q.corners) > 1.15 * area(best.corners)) best = q;
+  if (o.debugOut) o.debugOut.cands = cands.slice().sort((a, b) => b.score - a.score).slice(0, 12).map((q) => ({ c: q.corners, score: +q.score.toFixed(3), cover: +q.cover.toFixed(2), aspect: +q.aspect.toFixed(3) }));
+  if (!best) return { ok: false, reason: 'no-quad', debug: { segs: segs.length, pairs: pairs.length, evals } };
+  // prefer the OUTERMOST consistent quad: the printing / magstripe / chip can form smaller inner quads
+  // (they never have the card's plane aspect AND full support, but be safe): a larger candidate that
+  // contains the best one and scores nearly as well is the card outline
+  for (const q of cands) {
+    if (q === best || q.score < 0.6 * best.score || q.cover < 0.9 * best.cover || q.area < 1.03 * best.area) continue;
+    if (pointInPoly(best.center, q.corners) && best.corners.every((p) => pointInPoly(p, expandQuad(q.corners, 2)))) best = q;
   }
-  if (!best) return { ok: false, reason: segs.length < 4 ? 'no-lines' : 'no-quad', debug: { segs: segs.map((g) => ({ t: g.t, r: g.r, len: Math.round(g.len), fill: +g.fill.toFixed(2), p0: g.p0, p1: g.p1 })), lines: lines.length, s, thr: E.thr, n: E.n, shortMin, longMax } };
-  // hand inside the card? (customer put the hand ON the card) -> reject
   const corners0 = best.corners.map((p) => ({ x: p.x / s, y: p.y / s }));
+  // hand inside the card? (customer put the hand ON the card / fingertips over it) -> reject
   if (o.landmarks) {
-    const inside = [4, 8, 12, 16, 20, 5, 9, 13, 17, 0].filter((i) => pointInPoly(o.landmarks[i], corners0)).length;
-    if (inside >= 2) return { ok: false, reason: 'hand-on-card', debug: { corners: corners0 } };
+    const inside = [4, 8, 12, 16, 20, 5, 9, 13, 17, 0, 6, 10, 14, 18].filter((i) => pointInPoly(o.landmarks[i], corners0)).length;
+    if (inside >= 2) return { ok: false, reason: 'hand-on-card', corners: corners0, debug: { corners: corners0 } };
   }
-  // refine at full resolution
-  let refined = refineQuad(img, corners0, 1 / s, 5);
-  if (refined) refined = refineQuad(img, refined.corners, 1 / s, 1.5) || refined;
-  const corners = refined ? refined.corners : corners0;
-  // order: c0->c1 the long side
-  const Ls = [0, 1, 2, 3].map((k) => hyp(corners[(k + 1) % 4].x - corners[k].x, corners[(k + 1) % 4].y - corners[k].y));
+  // 3) sub-pixel refinement of each side at full resolution
+  // side samples on (or right next to) the hand are skipped: a thumb near a card corner otherwise tilts that side
+  const skip = mask ? (p) => {
+    const x = Math.round(p.x * s), y = Math.round(p.y * s);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx >= 0 && yy >= 0 && xx < w && yy < h && mask[yy * w + xx]) return true;
+    }
+    return false;
+  } : null;
+  let refined = o.refineAspect ? refineQuadAspect(img, corners0, 1 / s, geo, ASPECT) || refineQuad(img, corners0, 1 / s, 3, false, skip) : refineQuad(img, corners0, 1 / s, 3, false, skip);
+  if (refined) refined = refineQuad(img, refined.corners, 1 / s, 1.2, true, skip) || refined;
+  let corners = refined && quadOk(refined.corners, corners0, 3 / s) ? refined.corners : corners0;
+  {
+    // a side on an inner edge (magstripe, printed / worn border) with the real outline just outside it
+    const shortPx = Math.min(hyp(corners[1].x - corners[0].x, corners[1].y - corners[0].y), hyp(corners[2].x - corners[1].x, corners[2].y - corners[1].y));
+    const pr0 = planeAspectRobust(corners, geo, ASPECT);
+    const ex = o.expandOuter && pr0 && Math.abs(Math.log(pr0.aspect / ASPECT)) > 0.035 ? expandToOuterEdges(img, corners, Math.max(6, shortPx * (10 / ref.heightMm)), geo, ASPECT) : null;
+    if (ex) { const r2 = refineQuad(img, ex, 1 / s, 0.8); corners = r2 && quadOk(r2.corners, ex, 2) ? r2.corners : ex; if (r2) refined = r2; }
+  }
+  const pg = planeGeometry(corners, geo);
+  // order: c0->c1 is the long side IN THE PLANE
   let ord = corners;
-  if (Ls[0] + Ls[2] < Ls[1] + Ls[3]) ord = [corners[1], corners[2], corners[3], corners[0]];
-  const Hm = homography(ord, [{ x: 0, y: 0 }, { x: ref.widthMm, y: 0 }, { x: ref.widthMm, y: ref.heightMm }, { x: 0, y: ref.heightMm }]);
-  if (!Hm) return { ok: false, reason: 'degenerate' };
-  const L2 = [0, 1, 2, 3].map((k) => hyp(ord[(k + 1) % 4].x - ord[k].x, ord[(k + 1) % 4].y - ord[k].y));
-  const aspect = (L2[0] + L2[2]) / (L2[1] + L2[3]);
+  if (pg && pg.aspect < 1) ord = [corners[1], corners[2], corners[3], corners[0]];
+  const Hexact = homography(ord, [{ x: 0, y: 0 }, { x: ref.widthMm, y: 0 }, { x: ref.widthMm, y: ref.heightMm }, { x: 0, y: ref.heightMm }]);
+  if (!Hexact) return { ok: false, reason: 'degenerate' };
+  // rigid planar pose (6 dof) instead of the exact homography: extrapolates far less corner noise to the finger
+  const pose = planarPose(ord, ref.widthMm, ref.heightMm, geo);
+  const sidePx = Math.min(...[0, 1, 2, 3].map((q) => hyp(ord[(q + 1) % 4].x - ord[q].x, ord[(q + 1) % 4].y - ord[q].y)));
+  // the rigid model only helps when the assumed lens fits (small residual); otherwise the exact homography
+  const poseOk = !!pose && pose.rmsPx < Math.max(0.8, 0.006 * sidePx);
+  // scale at the finger: mean of the exact homography (intrinsics-free, noisier far from the card) and the
+  // rigid pose (assumes a typical phone lens): their errors are of different origin
+  const Hm = Hexact;
+  const pr = planeAspectRobust(corners, geo, ASPECT);
+  const aspect = pr ? pr.aspect : ASPECT;
+  const L2 = [0, 1, 2, 3].map((q) => hyp(ord[(q + 1) % 4].x - ord[q].x, ord[(q + 1) % 4].y - ord[q].y));
   const persp = Math.max(Math.abs(1 - L2[0] / L2[2]), Math.abs(1 - L2[1] / L2[3]));
-  const cx = ord.reduce((a, p) => a + p.x, 0) / 4, cy = ord.reduce((a, p) => a + p.y, 0) / 4;
-  const longPx = 0.5 * (L2[0] + L2[2]);
-  const mmPerPx = ref.widthMm / longPx;
+  const cx = ord.reduce((acc, p) => acc + p.x, 0) / 4, cy = ord.reduce((acc, p) => acc + p.y, 0) / 4;
+  // local scale at the card centre, through the homography (mm per px)
+  const c0 = applyH(Hm, { x: cx, y: cy }), c1 = applyH(Hm, { x: cx + 1, y: cy }), c2 = applyH(Hm, { x: cx, y: cy + 1 });
+  const mmPerPx = Math.sqrt(Math.abs((c1.x - c0.x) * (c2.y - c0.y) - (c1.y - c0.y) * (c2.x - c0.x)));
   let palmMm = null, sizeOk = true;
-  if (ppm) { palmMm = (ppm * 62) * mmPerPx; sizeOk = palmMm > PALM_MM[0] && palmMm < PALM_MM[1]; }
-  const aspectOk = Math.abs(Math.log(aspect / ASPECT)) < 0.14;
-  // equivalent tilt from the perspective / aspect distortion (rough, for guidance only)
-  const tiltDeg = Math.max(Math.acos(clamp(Math.min(aspect / ASPECT, ASPECT / aspect), 0, 1)), Math.atan(persp * 3)) * 180 / Math.PI;
+  let palmOdd = false;
+  if (ppm) {
+    palmMm = (ppm * 62) * mmPerPx;
+    sizeOk = palmMm > PALM_MM_CARD[0] && palmMm < PALM_MM_CARD[1];
+    palmOdd = !(palmMm > PALM_MM[0] && palmMm < PALM_MM[1]);
+  }
+  const ea = Math.log(aspect / ASPECT);
+  const aspSig = aspectSigma(corners, geo, 0.7);
+  const aspectOk = Math.abs(ea) < Math.min(0.11, Math.max(0.06, 3 * aspSig)) && tiltOk(poseOk ? pose.tiltDeg : 0);
+  const tiltDeg = poseOk ? pose.tiltDeg : (tiltFromH(Hexact, geo) ?? 0);
+  const rms = refined ? refined.rms : 1.5;
   return {
     ok: sizeOk && aspectOk,
     kind: 'card',
@@ -992,19 +1022,340 @@ export function detectCard(img, o = {}) {
     reason: !aspectOk ? 'aspect' : !sizeOk ? 'size-mismatch' : null,
     corners: ord,
     H: Hm,
+    Hpose: poseOk ? pose.H : null,
     center: { x: cx, y: cy },
     mmPerPx,
     aspect,
+    aspectErr: ea,
     tiltDeg,
     palmMm,
+    palmOdd,
     quality: {
       coverage: best.cover,
       inlierFrac: refined ? refined.inlierFrac : 0.5,
-      rmsPx: refined ? refined.rms : 1.5,
-      relErr: Math.sqrt(((refined ? refined.rms : 1.5) / Math.sqrt(12)) ** 2 / (0.5 * (L2[1] + L2[3])) ** 2 + 0.003 ** 2 + (persp * 0.05) ** 2),
+      rmsPx: rms,
+      relErr: Math.sqrt((rms / Math.sqrt(12)) ** 2 / (0.5 * (L2[1] + L2[3])) ** 2 + 0.003 ** 2 + (persp * 0.03) ** 2 + (ea * 0.3) ** 2 + (aspSig * 0.3) ** 2),
+      aspectSigma: aspSig,
     },
-    debug: { segs: segs.length, quads: quadsTried.length, s },
+    poseRmsPx: pose ? pose.rmsPx : null,
+    debug: { segs: segs.length, pairs: pairs.length, quads: cands.length, evals, s, pose: poseOk },
   };
+}
+
+/** A card seen more than ~50° off-axis is not something a customer holding a phone above it produces:
+ *  that "card" is a wrong quad (or useless anyway). */
+const tiltOk = (t) => !(t > 50);
+const axDiff = (a, b) => { const d = Math.abs(a - b) % Math.PI; return Math.min(d, Math.PI - d); };
+
+/** Thinned edge pixels -> straight segments by region growing on orientation (axial, ±22.5°). */
+function edgeSegments(E, minLen) {
+  const { w, n } = E;
+  const idx = new Int32Array(w * E.h).fill(-1);
+  for (let i = 0; i < n; i++) idx[E.y[i] * w + E.x[i]] = i;
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => E.m[b] - E.m[a]);
+  const used = new Uint8Array(n);
+  const COS = Math.cos(Math.PI / 8);
+  const offs = [];
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) offs.push([dx, dy]);
+  // bridge single-pixel gaps only ALONG the edge direction (tested per neighbour below)
+  for (const [dx, dy] of [[2, 0], [-2, 0], [0, 2], [0, -2], [2, 1], [2, -1], [-2, 1], [-2, -1], [1, 2], [-1, 2], [1, -2], [-1, -2], [2, 2], [-2, -2], [2, -2], [-2, 2]]) offs.push([dx, dy]);
+  const segs = [];
+  const stack = [];
+  for (const seed of order) {
+    if (used[seed]) continue;
+    used[seed] = 1;
+    let rx = E.dx[seed], ry = E.dy[seed];
+    let sx = rx, sy = ry;
+    const reg = [seed];
+    stack.length = 0; stack.push(seed);
+    while (stack.length) {
+      const c = stack.pop();
+      const x = E.x[c], y = E.y[c];
+      for (const [dx, dy] of offs) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= E.h) continue;
+        const j = idx[yy * w + xx];
+        if (j < 0 || used[j]) continue;
+        // polarity-aware: the two edges of a thin band (card border, stripe, shadow line) have opposite
+        // gradients and must not fuse into one fat region
+        const d = E.dx[j] * rx + E.dy[j] * ry;
+        if (d < COS) continue;
+        // 2-px hops only along the edge (perpendicular to the gradient), never across to a parallel edge
+        if ((dx > 1 || dx < -1 || dy > 1 || dy < -1) && Math.abs(dx * rx + dy * ry) > 0.75) continue;
+        used[j] = 1; reg.push(j); stack.push(j);
+        sx += E.dx[j]; sy += E.dy[j];
+        if ((reg.length & 7) === 0) { const L = hyp(sx, sy) || 1; rx = sx / L; ry = sy / L; }
+      }
+    }
+    if (reg.length < Math.max(6, minLen * 0.5)) continue;
+    const sg = fitSegment(E, reg);
+    if (!sg || sg.len < minLen || sg.rms > 1.1) continue;
+    segs.push(sg);
+  }
+  return segs;
+}
+
+function fitSegment(E, reg, depth = 0) {
+  let mx = 0, my = 0, mag = 0;
+  for (const i of reg) { mx += E.x[i]; my += E.y[i]; mag += E.m[i]; }
+  mx /= reg.length; my /= reg.length; mag /= reg.length;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (const i of reg) { const dx = E.x[i] - mx, dy = E.y[i] - my; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; }
+  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy); // direction of the line
+  const dir = [Math.cos(th), Math.sin(th)];
+  const nrm = [-dir[1], dir[0]];
+  let t0 = Infinity, t1 = -Infinity, e2 = 0;
+  for (const i of reg) {
+    const t = E.x[i] * dir[0] + E.y[i] * dir[1];
+    t0 = Math.min(t0, t); t1 = Math.max(t1, t);
+    const d = (E.x[i] - mx) * nrm[0] + (E.y[i] - my) * nrm[1];
+    e2 += d * d;
+  }
+  const rms = Math.sqrt(e2 / reg.length);
+  if (rms > 1.1 && depth < 2) {
+    // keep the dominant straight part (e.g. a side that continues into a rounded corner / another edge)
+    const keep = reg.filter((i) => Math.abs((E.x[i] - mx) * nrm[0] + (E.y[i] - my) * nrm[1]) < Math.max(1.2, rms * 0.8));
+    if (keep.length >= 0.6 * reg.length && keep.length >= 6) return fitSegment(E, keep, depth + 1);
+  }
+  return finishSeg(nrm, nrm[0] * mx + nrm[1] * my, reg.length, rms, mag, t0, t1);
+}
+
+function finishSeg(n, r, cnt, rms, mag, ta, tb) {
+  // dir = (n[1], -n[0]) is the original (cos th, sin th); t was measured along it
+  const dir = [n[1], -n[0]];
+  const base = { x: r * n[0], y: r * n[1] };
+  const p0 = { x: base.x + dir[0] * ta, y: base.y + dir[1] * ta }, p1 = { x: base.x + dir[0] * tb, y: base.y + dir[1] * tb };
+  let th = Math.atan2(dir[1], dir[0]);
+  if (th < 0) th += Math.PI;
+  return { n, r, dir, p0, p1, t0: ta, t1: tb, len: tb - ta, cnt, fill: cnt / Math.max(1, tb - ta), rms, mag, th, mx: 0.5 * (p0.x + p1.x), my: 0.5 * (p0.y + p1.y) };
+}
+
+/** Colour step across a segment (mean over a few points, ±2.5 ds px either side). */
+function segStep(P, g) {
+  let acc = 0, n = 0;
+  for (let f = 0.15; f <= 0.851; f += 0.14) {
+    const x = g.p0.x + (g.p1.x - g.p0.x) * f, y = g.p0.y + (g.p1.y - g.p0.y) * f;
+    const a = dsSample(P, x + g.n[0] * 2.5, y + g.n[1] * 2.5), b = dsSample(P, x - g.n[0] * 2.5, y - g.n[1] * 2.5);
+    if (!a || !b) continue;
+    acc += hyp(a[0] - b[0], a[1] - b[1], a[2] - b[2]); n++;
+  }
+  return n ? acc / n : 0;
+}
+
+/** Merge collinear pieces of one straight edge (split by a fingertip, glare or a printed mark). */
+function mergeCollinear(segs) {
+  segs.sort((a, b) => b.len - a.len);
+  const out = [];
+  for (const sg of segs) {
+    let merged = false;
+    for (let k = 0; k < out.length; k++) {
+      const A = out[k];
+      if (axDiff(A.th, sg.th) > 0.05) continue;
+      const d0 = Math.abs(A.n[0] * sg.p0.x + A.n[1] * sg.p0.y - A.r), d1 = Math.abs(A.n[0] * sg.p1.x + A.n[1] * sg.p1.y - A.r);
+      if (d0 > 1.6 || d1 > 1.6) continue;
+      const u0 = sg.p0.x * A.dir[0] + sg.p0.y * A.dir[1], u1 = sg.p1.x * A.dir[0] + sg.p1.y * A.dir[1];
+      const lo = Math.min(u0, u1), hi = Math.max(u0, u1);
+      const gap = Math.max(lo - A.t1, A.t0 - hi, 0);
+      if (gap > 0.6 * A.len) continue;
+      const t0 = Math.min(A.t0, lo), t1 = Math.max(A.t1, hi);
+      const cnt = A.cnt + sg.cnt;
+      out[k] = finishSeg(A.n, A.r, cnt, Math.max(A.rms, sg.rms), (A.mag * A.cnt + sg.mag * sg.cnt) / cnt, t0, t1);
+      merged = true;
+      break;
+    }
+    if (!merged) out.push(sg);
+  }
+  return out;
+}
+
+/** Edge pixel index map + orientation for direct support tests. */
+function supportMap(E) {
+  const idx = new Int32Array(E.w * E.h).fill(-1);
+  for (let i = 0; i < E.n; i++) idx[E.y[i] * E.w + E.x[i]] = i;
+  return { idx, E };
+}
+function sideSupport(SM, a, b) {
+  const { idx, E } = SM;
+  const L = hyp(b.x - a.x, b.y - a.y);
+  const u = [(b.x - a.x) / L, (b.y - a.y) / L], nr = [-u[1], u[0]];
+  const M = Math.max(12, Math.min(40, Math.round(L / 2)));
+  let hit = 0;
+  for (let i = 0; i < M; i++) {
+    // corners are rounded (r ≈ 3 mm ≈ 3.5–5.5 % of a side): sample the straight part only
+    const f = 0.07 + (0.86 * i) / (M - 1);
+    const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f;
+    for (const d of [0, -1, 1, -2, 2]) {
+      const xx = Math.round(x + nr[0] * d), yy = Math.round(y + nr[1] * d);
+      if (xx < 0 || yy < 0 || xx >= E.w || yy >= E.h) continue;
+      const j = idx[yy * E.w + xx];
+      if (j >= 0 && Math.abs(E.dx[j] * nr[0] + E.dy[j] * nr[1]) > 0.9) { hit++; break; }
+    }
+  }
+  return hit / M;
+}
+
+function scoreQuad(A, B, C, D, o) {
+  const p = [intersect(A, C), intersect(C, B), intersect(B, D), intersect(D, A)];
+  if (p.some((q) => !q)) return null;
+  // convexity
+  let sgn = 0;
+  for (let k = 0; k < 4; k++) {
+    const a = p[k], b = p[(k + 1) % 4], c = p[(k + 2) % 4];
+    const z = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(z) < 1e-6) return null;
+    const sg = Math.sign(z);
+    if (sgn && sg !== sgn) return null;
+    sgn = sg;
+  }
+  const L = [0, 1, 2, 3].map((k) => hyp(p[(k + 1) % 4].x - p[k].x, p[(k + 1) % 4].y - p[k].y));
+  if (Math.min(...L) < o.shortMin * 0.9 || Math.max(...L) > o.longMax) return null;
+  // each segment must lie on its side (not extend far beyond it: a longer straight edge is not a card side)
+  const sides = [[A, p[3], p[0]], [C, p[0], p[1]], [B, p[1], p[2]], [D, p[2], p[3]]];
+  for (let k = 0; k < 4; k++) {
+    const [S, a, b] = sides[k];
+    const ta = a.x * S.dir[0] + a.y * S.dir[1], tb = b.x * S.dir[0] + b.y * S.dir[1];
+    const lo = Math.min(ta, tb), hi = Math.max(ta, tb), len = hi - lo;
+    const over = Math.max(0, lo - S.t0) + Math.max(0, S.t1 - hi);
+    if (over > 0.12 * len + 3) return null;
+  }
+  // image-plane aspect pre-check (generous), then plane aspect with perspective removed
+  const longS = 0.5 * (L[0] + L[2]), shortS = 0.5 * (L[1] + L[3]);
+  const imgAsp = Math.max(longS, shortS) / Math.min(longS, shortS);
+  if (Math.abs(Math.log(imgAsp / o.ASPECT)) > 0.38) return null;
+  const full = p.map((q) => ({ x: q.x / o.s, y: q.y / o.s }));
+  const pg = planeAspectRobust(full, o.geo, o.ASPECT);
+  const aspect = pg ? pg.aspect : imgAsp;
+  const ea = Math.log(aspect / o.ASPECT);
+  // the plane aspect of a small, tilted quad is very sensitive to corner noise: judge it against its own
+  // uncertainty (±1 ds px per corner)
+  const sig = Math.max(0.025, aspectSigma(full, o.geo, 1 / o.s));
+  if (Math.abs(ea) > Math.min(0.16, Math.max(0.1, 3 * sig))) return null;
+  let sizeTerm = 1;
+  if (o.ppmDs) {
+    const ppmCard = Math.max(longS, shortS) / o.ref.widthMm;
+    const el = Math.log(ppmCard / o.ppmDs);
+    if (Math.abs(el) > 0.42) return null;
+    sizeTerm = Math.exp(-((el / 0.3) ** 2));
+  }
+  // direct support of all four sides
+  const sup = [0, 1, 2, 3].map((k) => sideSupport(o.support, p[k], p[(k + 1) % 4]));
+  const sorted = sup.slice().sort((a, b) => a - b);
+  if (sorted[0] < 0.2 || sorted[1] < 0.4) return null; // one side may be partly hidden (fingertip, glare)
+  const cover = (sup[0] + sup[1] + sup[2] + sup[3]) / 4;
+  if (cover < 0.55) return null;
+  // the card is an object: along each side, inside and outside colours must differ
+  const cxq = (p[0].x + p[1].x + p[2].x + p[3].x) / 4, cyq = (p[0].y + p[1].y + p[2].y + p[3].y) / 4;
+  let steps = 0;
+  for (let k = 0; k < 4; k++) {
+    const a = p[k], b = p[(k + 1) % 4];
+    let din = [0, 0, 0], dout = [0, 0, 0], n = 0;
+    for (let f = 0.15; f <= 0.8501; f += 0.1) {
+      const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f;
+      const vx = cxq - x, vy = cyq - y, vl = hyp(vx, vy) || 1;
+      const pi = dsSample(o.P, x + (vx / vl) * 3, y + (vy / vl) * 3), po = dsSample(o.P, x - (vx / vl) * 3, y - (vy / vl) * 3);
+      if (!pi || !po) continue;
+      for (let c = 0; c < 3; c++) { din[c] += pi[c]; dout[c] += po[c]; }
+      n++;
+    }
+    if (n && hyp(din[0] - dout[0], din[1] - dout[1], din[2] - dout[2]) / n > 8) steps++;
+  }
+  if (steps < 3) return null;
+  const area = Math.abs(p.reduce((acc, q, i) => { const r = p[(i + 1) % 4]; return acc + q.x * r.y - r.x * q.y; }, 0)) / 2;
+  const score = cover * Math.exp(-((ea / (4 * sig)) ** 2)) * (0.5 + 0.5 * sizeTerm) * (0.85 + 0.15 * Math.min(1, (A.mag + B.mag + C.mag + D.mag) / 4 / 20));
+  return { corners: p, score, cover, aspect, area, center: { x: cxq, y: cyq } };
+}
+
+/** RMS change of log(plane aspect) when each corner coordinate moves by d px (noise sensitivity). */
+export function aspectSigma(c, geo, d = 1) {
+  const g0 = planeGeometry(c, geo);
+  if (!g0) return 1;
+  const a0 = Math.log(Math.max(g0.aspect, 1 / g0.aspect));
+  let acc = 0;
+  for (let i = 0; i < 4; i++) for (const ax of ['x', 'y']) {
+    const cc = c.map((p) => ({ ...p }));
+    cc[i][ax] += d;
+    const g = planeGeometry(cc, geo);
+    const a = g ? Math.log(Math.max(g.aspect, 1 / g.aspect)) : a0 + 1;
+    acc += (a - a0) ** 2;
+  }
+  return Math.sqrt(acc / 2); // ≈ 1σ for independent ±d noise on all 8 coordinates (sum/2 ≈ var for d=1σ... conservative)
+}
+
+function expandQuad(c, d) {
+  const cx = c.reduce((a, p) => a + p.x, 0) / 4, cy = c.reduce((a, p) => a + p.y, 0) / 4;
+  return c.map((p) => { const v = hyp(p.x - cx, p.y - cy) || 1; return { x: p.x + (p.x - cx) / v * d, y: p.y + (p.y - cy) / v * d }; });
+}
+function quadOk(c, c0, tol) {
+  return c.every((p, i) => Number.isFinite(p.x) && hyp(p.x - c0[i].x, p.y - c0[i].y) < tol + 0.04 * hyp(c0[(i + 2) % 4].x - c0[i].x, c0[(i + 2) % 4].y - c0[i].y));
+}
+
+/**
+ * Rectangle seen in perspective (Zhang & He 2007, "Whiteboard scanning"): with 4 image corners in order
+ * and the camera focal length (principal point = image centre) recover the rectangle's true aspect
+ * ratio (side c0c1 / side c1c2). The focal length is re-estimated from the corners when the perspective is
+ * strong enough to make that well conditioned and the value is plausible; otherwise the assumed one is used.
+ * @returns {{aspect, f}|null}
+ */
+/** Plane aspect allowing for an unknown lens: the value closest to `target` over focal lengths 0.7–1.45 × geo.f. */
+export function planeAspectRobust(c, geo, target) {
+  let best = null;
+  // principal point: image centre, or shifted (cropped / stabilised video, test renderers)
+  const span = 0.12 * 2 * Math.max(geo.cx, geo.cy);
+  for (const [dx, dy] of [[0, 0], [span, 0], [-span, 0], [0, span], [0, -span]]) {
+    for (const k of [0.7, 0.85, 1, 1.2, 1.45]) {
+      const g = planeGeometry(c, { cx: geo.cx + dx, cy: geo.cy + dy, f: geo.f * k });
+      if (!g) continue;
+      const a = Math.max(g.aspect, 1 / g.aspect);
+      if (!best || Math.abs(Math.log(a / target)) < Math.abs(Math.log(best.aspect / target))) best = { aspect: a, k };
+    }
+    if (best && Math.abs(Math.log(best.aspect / target)) < 0.01) break;
+  }
+  return best;
+}
+
+export function planeGeometry(c, geo) {
+  // Zhang's m1..m4: m1=(0,0), m2=(w,0), m3=(0,h), m4=(w,h)  <- our c0, c1, c3, c2
+  const m = [c[0], c[1], c[3], c[2]].map((p) => [p.x - geo.cx, p.y - geo.cy, 1]);
+  const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dt = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const m14 = cr(m[0], m[3]);
+  const d2 = dt(cr(m[1], m[3]), m[2]), d3 = dt(cr(m[2], m[3]), m[1]);
+  if (Math.abs(d2) < 1e-9 || Math.abs(d3) < 1e-9) return null;
+  const k2 = dt(m14, m[2]) / d2, k3 = dt(m14, m[1]) / d3;
+  const n2 = m[1].map((v, i) => k2 * v - m[0][i]), n3 = m[2].map((v, i) => k3 * v - m[0][i]);
+  let f = geo.f;
+  const nz = n2[2] * n3[2];
+  if (Math.abs(nz) > 1e-12) {
+    const f2 = -(n2[0] * n3[0] + n2[1] * n3[1]) / nz;
+    // only trust the estimate when the perspective is strong (|k-1| large) and it is a plausible lens
+    const strong = Math.abs(k2 - 1) > 0.08 || Math.abs(k3 - 1) > 0.08;
+    if (geo.estimateF && strong && f2 > 0) { const fe = Math.sqrt(f2); if (fe > geo.f * 0.6 && fe < geo.f * 1.6) f = fe; }
+  }
+  const q = (v) => (v[0] * v[0] + v[1] * v[1]) / (f * f) + v[2] * v[2];
+  const a2 = q(n2) / q(n3);
+  if (!(a2 > 0)) return null;
+  return { aspect: Math.sqrt(a2), f };
+}
+
+/** Camera tilt (deg) between the optical axis and the plane normal, from homography plane mm -> image. */
+export function tiltFromH(Hinv, geo) {
+  // Hinv maps image -> plane; invert to plane -> image
+  const H = invert3(Hinv);
+  if (!H) return null;
+  // K^-1 H with principal point at the image centre
+  const col = (j) => [(H[j] - geo.cx * H[6 + j]) / geo.f, (H[3 + j] - geo.cy * H[6 + j]) / geo.f, H[6 + j]];
+  const r1 = col(0), r2 = col(1);
+  const nrm = [r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]];
+  const L = hyp(nrm[0], nrm[1], nrm[2]);
+  if (!(L > 0)) return null;
+  return (Math.acos(clamp(Math.abs(nrm[2]) / L, 0, 1)) * 180) / Math.PI;
+}
+function invert3(m) {
+  const [a, b, c, d, e, f, g, h, i] = m;
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const det = a * A + b * B + c * C;
+  if (!det) return null;
+  return [A / det, -(b * i - c * h) / det, (b * f - c * e) / det, B / det, (a * i - c * g) / det, -(a * f - c * d) / det, C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
 }
 
 function dsSample(P, x, y) {
@@ -1019,41 +1370,6 @@ function sepDist(A, B) {
   return (B.mx - A.p0.x) * A.n[0] + (B.my - A.p0.y) * A.n[1];
 }
 
-function lineSegment(E, L, c, s, thIdx, NT, minLen) {
-  const pts = [];
-  const dir = [-s, c];
-  for (let i = 0; i < E.n; i++) {
-    if (angDiff(thIdx[i], L.t, NT) > 6) continue;
-    const rho = E.x[i] * c + E.y[i] * s;
-    if (Math.abs(rho - L.r) > 2.0) continue;
-    pts.push({ x: E.x[i], y: E.y[i], t: E.x[i] * dir[0] + E.y[i] * dir[1] });
-  }
-  if (pts.length < 8) return null;
-  pts.sort((a, b) => a.t - b.t);
-  const gap = Math.max(4, minLen * 0.12);
-  let bs = 0, be = 0, cs = 0, bi0 = 0, bi1 = 0;
-  for (let i = 1; i <= pts.length; i++) {
-    if (i === pts.length || pts[i].t - pts[i - 1].t > gap) {
-      if (pts[i - 1].t - pts[cs].t > be - bs) { bs = pts[cs].t; be = pts[i - 1].t; bi0 = cs; bi1 = i - 1; }
-      cs = i;
-    }
-  }
-  if (be - bs < minLen * 0.6) return null;
-  // refit the line to the supporting points of the run (Hough bins are 1° / 1 px coarse)
-  const run = pts.slice(bi0, bi1 + 1);
-  const fit = fitLine(run);
-  if (!fit) return null;
-  let n = fit.n, r = fit.r;
-  if (n[0] * c + n[1] * s < 0) { n = [-n[0], -n[1]]; r = -r; }
-  const d2 = [-n[1], n[0]];
-  let t0 = Infinity, t1 = -Infinity;
-  for (const q of run) { const t = q.x * d2[0] + q.y * d2[1]; t0 = Math.min(t0, t); t1 = Math.max(t1, t); }
-  const len = t1 - t0;
-  const base = { x: r * n[0], y: r * n[1] };
-  const p0 = { x: base.x + d2[0] * t0, y: base.y + d2[1] * t0 }, p1 = { x: base.x + d2[0] * t1, y: base.y + d2[1] * t1 };
-  return { t: L.t, r, n, dir: d2, p0, p1, t0, t1, len, cnt: run.length, mx: 0.5 * (p0.x + p1.x), my: 0.5 * (p0.y + p1.y), fill: run.length / Math.max(1, len) };
-}
-
 function intersect(A, B) {
   // lines n·p = r
   const det = A.n[0] * B.n[1] - A.n[1] * B.n[0];
@@ -1061,77 +1377,218 @@ function intersect(A, B) {
   return { x: (A.r * B.n[1] - B.r * A.n[1]) / det, y: (A.n[0] * B.r - B.n[0] * A.r) / det };
 }
 
-function evalQuad(A, B, C, D, ASPECT, ppmDs, ref, P) {
-  // corners in order: A∩C, C∩B, B∩D, D∩A
-  const p = [intersect(A, C), intersect(C, B), intersect(B, D), intersect(D, A)];
-  if (p.some((q) => !q)) return null;
-  // convexity
-  let sgn = 0;
+/**
+ * Sub-pixel edge along a ray, choosing among the local maxima of the colour-derivative profile (≥ 35 % of
+ * the strongest) the one NEAREST to the expected position tExp: a card side sits next to other straight
+ * edges (magstripe, printing, wood grain, a shadow) that may be stronger.
+ */
+function rayEdgeNearest(img, o, u, t0, t1, tExp, step = 0.5) {
+  const n = Math.max(5, Math.ceil((t1 - t0) / step) + 1);
+  const cs = [], c = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    const t = t0 + i * step;
+    sampleYUV(img, o.x + u[0] * t, o.y + u[1] * t, c);
+    if (Number.isNaN(c[0])) return null;
+    cs.push([c[0], c[1], c[2]]);
+  }
+  const dv = new Float32Array(n);
+  for (let i = 1; i < n - 1; i++) { const a = cs[i - 1], b = cs[i + 1]; dv[i] = hyp(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / (2 * step); }
+  const sm = new Float32Array(n);
+  for (let i = 2; i < n - 2; i++) sm[i] = (dv[i - 1] + 2 * dv[i] + dv[i + 1]) / 4;
+  let mx = 0;
+  for (let i = 2; i < n - 2; i++) mx = Math.max(mx, sm[i]);
+  if (mx < 3) return null;
+  let best = -1, bd = Infinity;
+  const ie = (tExp - t0) / step;
+  for (let i = 2; i < n - 2; i++) {
+    if (sm[i] < 0.35 * mx || sm[i] < sm[i - 1] || sm[i] < sm[i + 1]) continue;
+    const d = Math.abs(i - ie) / (0.6 + 0.4 * sm[i] / mx); // nearer wins; a much weaker peak must be nearer still
+    if (d < bd) { bd = d; best = i; }
+  }
+  if (best < 0) return null;
+  const a = sm[best - 1], b = sm[best], cc = sm[best + 1];
+  const den = a - 2 * b + cc;
+  const off = den < 0 ? clamp(0.5 * (a - cc) / den, -0.5, 0.5) : 0;
+  return { t: t0 + (best + off) * step, strength: b, max: mx };
+}
+
+/**
+ * Full-resolution side refinement that may choose, per side, between several parallel edge candidates
+ * (card edge, magstripe, a worn light border, the soft shadow) the combination whose plane aspect
+ * ratio matches the card best, with edge support as the main term. Returns refineQuad's shape.
+ */
+function refineQuadAspect(img, c, dsPx, geo, ASPECT) {
+  const half = Math.max(6, 7 * dsPx);
+  const qc = { x: (c[0].x + c[1].x + c[2].x + c[3].x) / 4, y: (c[0].y + c[1].y + c[2].y + c[3].y) / 4 };
+  const sides = [];
   for (let k = 0; k < 4; k++) {
-    const a = p[k], b = p[(k + 1) % 4], c = p[(k + 2) % 4];
-    const z = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-    if (Math.abs(z) < 1e-6) return null;
-    const sg = Math.sign(z);
-    if (sgn && sg !== sgn) return null;
-    sgn = sg;
-  }
-  // sides: A between p3(D∩A) and p0, C between p0 and p1, B between p1 and p2, D between p2 and p3
-  const sides = [[A, p[3], p[0]], [C, p[0], p[1]], [B, p[1], p[2]], [D, p[2], p[3]]];
-  let cover = 0;
-  const L = [];
-  for (const [S, a, b] of sides) {
-    const ta = a.x * S.dir[0] + a.y * S.dir[1], tb = b.x * S.dir[0] + b.y * S.dir[1];
-    const lo = Math.min(ta, tb), hi = Math.max(ta, tb);
-    const len = hi - lo;
-    if (len < 4) return null;
-    const ov = Math.max(0, Math.min(hi, S.t1) - Math.max(lo, S.t0));
-    // the segment must not extend far beyond the side (a longer straight edge is not a card side)
-    const over = Math.max(0, S.t1 - S.t0 - ov);
-    if (over > 0.25 * len) return null;
-    cover += Math.min(1, ov / len) * Math.min(1, S.fill * 1.2);
-    L.push(len);
-  }
-  cover /= 4;
-  if (cover < 0.45) return null;
-  const longS = 0.5 * (L[0] + L[2]), shortS = 0.5 * (L[1] + L[3]);
-  const aspect = Math.max(longS, shortS) / Math.min(longS, shortS);
-  const ea = Math.log(aspect / ASPECT);
-  if (Math.abs(ea) > 0.22) return null;
-  let sizeTerm = 1;
-  if (ppmDs) {
-    const ppmCard = Math.max(longS, shortS) / ref.widthMm;
-    const el = Math.log(ppmCard / ppmDs);
-    if (Math.abs(el) > 0.3) return null; // implied palm width far outside PALM_MM
-    sizeTerm = Math.exp(-((el / 0.3) ** 2));
-  }
-  // the card is an object: along each side, inside and outside colours must differ (a quad made of
-  // wood-grain or tile lines has the same table on both sides)
-  if (P) {
-    const cxq = (p[0].x + p[1].x + p[2].x + p[3].x) / 4, cyq = (p[0].y + p[1].y + p[2].y + p[3].y) / 4;
-    let steps = 0;
-    for (let k = 0; k < 4; k++) {
-      const a = p[k], b = p[(k + 1) % 4];
-      let din = [0, 0, 0], dout = [0, 0, 0], n = 0;
-      for (let f = 0.2; f <= 0.8001; f += 0.1) {
-        const x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f;
-        const vx = cxq - x, vy = cyq - y, vl = Math.hypot(vx, vy) || 1;
-        const off = 3;
-        const pi = dsSample(P, x + (vx / vl) * off, y + (vy / vl) * off), po = dsSample(P, x - (vx / vl) * off, y - (vy / vl) * off);
-        if (!pi || !po) continue;
-        for (let c = 0; c < 3; c++) { din[c] += pi[c]; dout[c] += po[c]; }
-        n++;
-      }
-      if (!n) continue;
-      if (Math.hypot(din[0] - dout[0], din[1] - dout[1], din[2] - dout[2]) / n > 9) steps++;
+    const a = c[k], b = c[(k + 1) % 4];
+    const len = hyp(b.x - a.x, b.y - a.y);
+    const u = [(b.x - a.x) / len, (b.y - a.y) / len];
+    let nrm = [-u[1], u[0]];
+    // outward normal
+    if ((a.x + b.x) / 2 * nrm[0] + (a.y + b.y) / 2 * nrm[1] < qc.x * nrm[0] + qc.y * nrm[1]) nrm = [-nrm[0], -nrm[1]];
+    const M = 30, samples = [];
+    const hist = new Float32Array(Math.ceil(4 * half) + 1); // 0.5 px bins over [-half, half]
+    for (let i = 0; i < M; i++) {
+      const f = 0.1 + (0.8 * i) / (M - 1);
+      const o = { x: a.x + u[0] * len * f - nrm[0] * half, y: a.y + u[1] * len * f - nrm[1] * half };
+      const pk = rayPeaksAll(img, o, nrm, 2 * half);
+      samples.push({ o, pk });
+      for (const p of pk) { const bi = Math.round(p.t * 2); for (let d = -1; d <= 1; d++) if (bi + d >= 0 && bi + d < hist.length) hist[bi + d] += p.s * (d ? 0.5 : 1); }
     }
-    if (steps < 3) return null;
+    // candidate offsets: local maxima of the histogram
+    const cands = [];
+    for (let i = 1; i < hist.length - 1; i++) if (hist[i] > 0 && hist[i] >= hist[i - 1] && hist[i] > hist[i + 1]) cands.push({ t: i / 2, h: hist[i] });
+    cands.sort((p, q) => q.h - p.h);
+    const lines = [];
+    for (const cd of cands.slice(0, 4)) {
+      const pts = [];
+      let sSum = 0;
+      for (const sm of samples) {
+        let bp = null;
+        for (const p of sm.pk) if (Math.abs(p.t - cd.t) <= 1.2 && (!bp || p.s > bp.s)) bp = p;
+        if (bp) { pts.push({ x: sm.o.x + nrm[0] * bp.t, y: sm.o.y + nrm[1] * bp.t }); sSum += bp.s; }
+      }
+      if (pts.length < 0.3 * M || pts.length < 6) continue;
+      const fit = fitLine(pts);
+      if (!fit) continue;
+      if (lines.some((L) => Math.abs(L.t - cd.t) < 1.0)) continue;
+      lines.push({ t: cd.t, fit, sup: pts.length / M, str: sSum / pts.length });
+    }
+    if (!lines.length) return null;
+    const smax = Math.max(...lines.map((L) => L.sup * L.str));
+    for (const L of lines) L.w = (L.sup * L.str) / smax; // 1 = strongest candidate of this side
+    sides.push(lines.filter((L) => L.w >= 0.35).slice(0, 3));
   }
-  const score = cover * Math.exp(-((ea / 0.08) ** 2)) * (0.5 + 0.5 * sizeTerm);
-  return { corners: p, score, cover, aspect };
+  let best = null;
+  const pick = [0, 0, 0, 0];
+  const rec = (k) => {
+    if (k === 4) {
+      const L = pick.map((i, s) => sides[s][i].fit);
+      const cs = [];
+      for (let q = 0; q < 4; q++) { const p = intersect({ n: L[(q + 3) % 4].n, r: L[(q + 3) % 4].r }, { n: L[q].n, r: L[q].r }); if (!p) return; cs.push(p); }
+      const pg = planeAspectRobust(cs, geo, ASPECT);
+      if (!pg) return;
+      const asp = pg.aspect;
+      const ea = Math.abs(Math.log(asp / ASPECT));
+      const w = pick.reduce((acc, i, s) => acc + sides[s][i].w, 0) / 4;
+      const sup = pick.reduce((acc, i, s) => acc + sides[s][i].sup, 0) / 4;
+      // the outer candidate is slightly preferred (inner printing / stripe / worn border lie inside)
+      const outer = pick.reduce((acc, i, s) => acc + (sides[s][i].t >= Math.max(...sides[s].map((x) => x.t)) - 0.01 ? 1 : 0), 0) / 4;
+      const sg = Math.max(0.006, aspectSigma(cs, geo, 0.7));
+      // aspect only arbitrates between comparably strong candidates (the lens is not known exactly)
+      const score = 0.6 * w + 0.4 * sup + 0.06 * outer - Math.min(0.35, 0.04 * Math.max(0, ea / sg - 1.5) ** 2);
+      if (!best || score > best.score) best = { score, cs, L, ea };
+      return;
+    }
+    for (let i = 0; i < sides[k].length; i++) { pick[k] = i; rec(k + 1); }
+  };
+  rec(0);
+  if (!best) return null;
+  const inl = best.L.reduce((acc, f) => acc + f.nIn, 0);
+  return { corners: best.cs, inlierFrac: inl / (4 * 30), rms: Math.sqrt(best.L.reduce((acc, f) => acc + f.rms * f.rms, 0) / 4), aspectErr: best.ea };
+}
+
+/** All local maxima (≥ 25 % of the strongest) of the colour-derivative profile along a ray: [{t, s}]. */
+function rayPeaksAll(img, o, u, len, step = 0.5) {
+  const n = Math.max(5, Math.ceil(len / step) + 1);
+  const cs = [], c = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    sampleYUV(img, o.x + u[0] * i * step, o.y + u[1] * i * step, c);
+    if (Number.isNaN(c[0])) return [];
+    cs.push([c[0], c[1], c[2]]);
+  }
+  const dv = new Float32Array(n);
+  for (let i = 1; i < n - 1; i++) { const a = cs[i - 1], b = cs[i + 1]; dv[i] = hyp(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / (2 * step); }
+  const sm = new Float32Array(n);
+  for (let i = 2; i < n - 2; i++) sm[i] = (dv[i - 1] + 2 * dv[i] + dv[i + 1]) / 4;
+  let mx = 0;
+  for (let i = 2; i < n - 2; i++) mx = Math.max(mx, sm[i]);
+  if (mx < 3) return [];
+  const out = [];
+  for (let i = 3; i < n - 3; i++) {
+    if (sm[i] < 0.25 * mx || sm[i] < 2.5 || sm[i] < sm[i - 1] || sm[i] < sm[i + 1]) continue;
+    const a = sm[i - 1], b = sm[i], cc = sm[i + 1], den = a - 2 * b + cc;
+    const off = den < 0 ? clamp(0.5 * (a - cc) / den, -0.5, 0.5) : 0;
+    out.push({ t: (i + off) * step, s: b });
+  }
+  return out;
+}
+
+/**
+ * A detected side may be an INNER straight edge (magstripe, printed border, a worn light band) when the
+ * real card edge has little contrast against the table. Look outward (up to maxOut px) for a parallel
+ * edge supported along most of the side; among the combinations of original / moved sides keep the most
+ * outward one whose plane aspect is as good as the best combination's.
+ */
+function expandToOuterEdges(img, c, maxOut, geo, ASPECT) {
+  const qc = { x: (c[0].x + c[1].x + c[2].x + c[3].x) / 4, y: (c[0].y + c[1].y + c[2].y + c[3].y) / 4 };
+  const lines = [];
+  for (let k = 0; k < 4; k++) {
+    const a = c[k], b = c[(k + 1) % 4];
+    const len = hyp(b.x - a.x, b.y - a.y);
+    const u = [(b.x - a.x) / len, (b.y - a.y) / len];
+    let nrm = [-u[1], u[0]];
+    if ((a.x + b.x) / 2 * nrm[0] + (a.y + b.y) / 2 * nrm[1] < qc.x * nrm[0] + qc.y * nrm[1]) nrm = [-nrm[0], -nrm[1]];
+    const base = { n: nrm, r: nrm[0] * a.x + nrm[1] * a.y };
+    const M = 24, hist = new Float32Array(Math.ceil(2 * maxOut) + 2), samples = [];
+    let own = 0;
+    for (let i = 0; i < M; i++) {
+      const f = 0.12 + (0.76 * i) / (M - 1);
+      const o = { x: a.x + u[0] * len * f - nrm[0] * 1.5, y: a.y + u[1] * len * f - nrm[1] * 1.5 };
+      const pk = rayPeaksAll(img, o, nrm, maxOut + 1.5);
+      samples.push({ o, pk });
+      for (const p of pk) {
+        if (p.t < 3) { own = Math.max(own, p.s); continue; }
+        const bi = Math.round(p.t * 2);
+        if (bi < hist.length) hist[bi] += 1;
+        if (bi + 1 < hist.length) hist[bi + 1] += 0.5;
+        if (bi > 0) hist[bi - 1] += 0.5;
+      }
+    }
+    const opts = [{ line: base, moved: 0 }];
+    let bi = -1;
+    for (let i = 8; i < hist.length; i++) if (hist[i] >= 0.45 * M && (bi < 0 || hist[i] > hist[bi])) bi = i;
+    if (bi > 0) {
+      const t = bi / 2, pts = [];
+      let str = 0;
+      for (const sm of samples) {
+        let bp = null;
+        for (const p of sm.pk) if (Math.abs(p.t - t) <= 1.2 && (!bp || p.s > bp.s)) bp = p;
+        if (bp) { pts.push({ x: sm.o.x + nrm[0] * bp.t, y: sm.o.y + nrm[1] * bp.t }); str += bp.s; }
+      }
+      const fit = pts.length >= 0.45 * M ? fitLine(pts) : null;
+      // a real outline is at least a third as strong as the inner edge and roughly parallel to it
+      if (fit && str / pts.length > 0.45 * own && Math.abs(fit.n[0] * nrm[0] + fit.n[1] * nrm[1]) > 0.995) opts.push({ line: fit, moved: t - 1.5 });
+    }
+    lines.push(opts);
+  }
+  if (lines.every((o) => o.length === 1)) return null;
+  const combos = [];
+  const pick = [0, 0, 0, 0];
+  const rec = (k) => {
+    if (k === 4) {
+      const L = pick.map((i, s) => lines[s][i].line);
+      const cs = [];
+      for (let q = 0; q < 4; q++) { const p = intersect(L[(q + 3) % 4], L[q]); if (!p) return; cs.push(p); }
+      const pr = planeAspectRobust(cs, geo, ASPECT);
+      if (!pr) return;
+      combos.push({ cs, ea: Math.abs(Math.log(pr.aspect / ASPECT)), moved: pick.reduce((acc, i) => acc + i, 0) });
+      return;
+    }
+    for (let i = 0; i < lines[k].length; i++) { pick[k] = i; rec(k + 1); }
+  };
+  rec(0);
+  if (!combos.length) return null;
+  const eMin = Math.min(...combos.map((q) => q.ea));
+  const ok = combos.filter((q) => q.ea <= Math.max(0.025, eMin + 0.01));
+  ok.sort((p, q) => q.moved - p.moved || p.ea - q.ea);
+  return ok[0].moved ? ok[0].cs : null;
 }
 
 /** Refine each side at full resolution with perpendicular edge profiles + robust line fit. */
-function refineQuad(img, c, dsPx, halfK = 2.5) {
+function refineQuad(img, c, dsPx, halfK = 2.5, nearest = true, skip = null) {
   const lines = [];
   let inl = 0, tot = 0, rs = [];
   for (let k = 0; k < 4; k++) {
@@ -1144,8 +1601,10 @@ function refineQuad(img, c, dsPx, halfK = 2.5) {
     for (let i = 0; i < M; i++) {
       const f = 0.12 + (0.76 * i) / (M - 1);
       const o = { x: a.x + u[0] * len * f, y: a.y + u[1] * len * f };
+      if (skip && skip(o)) continue; // on / next to the hand: its outline or shadow would pull the side
       const half = Math.max(3, halfK * dsPx);
-      const ed = rayEdge(img, { x: o.x - nrm[0] * half, y: o.y - nrm[1] * half }, nrm, 0, 2 * half, 0.5, 0.5, false);
+      const o2 = { x: o.x - nrm[0] * half, y: o.y - nrm[1] * half };
+      const ed = nearest ? rayEdgeNearest(img, o2, nrm, 0, 2 * half, half) : rayEdge(img, o2, nrm, 0, 2 * half, 0.5, 0.5, false);
       tot++;
       if (!ed) continue;
       pts.push({ x: o.x - nrm[0] * half + nrm[0] * ed.t, y: o.y - nrm[1] * half + nrm[1] * ed.t });
@@ -1219,6 +1678,10 @@ export function fingerWidthMm(ref, a, b, { imageW, imageH, fovDeg = ASSUMED_FOV_
   if (ref.kind === 'card' && ref.H) {
     const A = applyH(ref.H, a), B = applyH(ref.H, b);
     mmRaw = hyp(A.x - B.x, A.y - B.y);
+    if (ref.Hpose) {
+      const A2 = applyH(ref.Hpose, a), B2 = applyH(ref.Hpose, b);
+      mmRaw = 0.5 * (mmRaw + hyp(A2.x - B2.x, A2.y - B2.y));
+    }
   } else {
     mmRaw = hyp(a.x - b.x, a.y - b.y) * ref.mmPerPx;
   }
@@ -1288,8 +1751,9 @@ export function aggregateSamples(samples, key = 'circumferenceMm') {
 }
 
 /** Confidence label from the MEASUREMENT part of the error (the anthropometric part is always there). */
-export function confidenceFor({ sigmaRel, pxPerMm, tiltDeg, n = 1, refQuality = 1 }) {
+export function confidenceFor({ sigmaRel, pxPerMm, tiltDeg, n = 1, refQuality = 1, flatNz = 1 }) {
   let score = 1;
+  if (flatNz < 0.8) score -= Math.min(0.25, (0.8 - flatNz) * 1.0);
   if (sigmaRel > 0.02) score -= Math.min(0.5, (sigmaRel - 0.02) * 15);
   if (pxPerMm < 4) score -= Math.min(0.5, (4 - pxPerMm) * 0.18);
   if (tiltDeg > 12) score -= Math.min(0.4, (tiltDeg - 12) * 0.02);
@@ -1351,9 +1815,12 @@ export function analyzeFrame({ imageData, source, pose, ref, finger = 'ring', me
   const out = { ok: false, checks, ref: null, overlay: {} };
   if (!pose) { out.reason = 'no-hand'; return out; }
   // finger first: its skin colour helps reject fingertips / knuckles that look like coins
+  // hand flatness from MediaPipe's 3D landmarks is noisy frame to frame (± 10–20°): it only BLOCKS when the
+  // hand is clearly on its side / the finger points at the camera; mild values lower the confidence instead
   const n = pose.normal || [0, 0, -1], ax = pose.axis || [0, -1, 0];
   const nz = Math.abs(n[2]), az = Math.abs(ax[2]);
-  checks.flat = nz > 0.8 && az < 0.45;
+  checks.flat = nz > FLAT_MIN_NZ && az < FLAT_MAX_AZ;
+  out.flatNz = nz; out.axisZ = az;
   const prof = measureFingerProfile(source, W, H, pose, { finger, measureWidth, workCanvas, fine });
   let seatPx = null, seatPts = null;
   if (prof && prof.seat.length) {
@@ -1369,36 +1836,52 @@ export function analyzeFrame({ imageData, source, pose, ref, finger = 'ring', me
     seatPx = w;
     seatPts = { a: { x: pose.center.x - p[0] * w / 2, y: pose.center.y - p[1] * w / 2 }, b: { x: pose.center.x + p[0] * w / 2, y: pose.center.y + p[1] * w / 2 }, widthPx: w, spreadRel: 0.03 };
   }
+  // a finger edge AT the image border is the frame edge, not the finger (hand partly out of view)
+  if (seatPts) {
+    const m = 3, out2 = (p) => p.x < m || p.y < m || p.x > W - 1 - m || p.y > H - 1 - m;
+    if (out2(seatPts.a) || out2(seatPts.b)) { out.fingerCut = true; seatPts = null; }
+  }
   const skin = seatPts ? skinColour(imageData, seatPts.a, seatPts.b) : null;
   const r = refResult || detectReference(imageData, { ref, landmarks: pose.landmarks, otherHands, skin });
   out.ref = r;
   checks.ref = !!r.ok;
   if (r.ok) out.overlay.ref = r;
-  checks.level = r.ok ? r.tiltDeg <= 22 : false;
+  // camera tilt from the card / coin geometry (not from the hand): the plane mapping handles perspective,
+  // so moderate tilt is fine; only a very oblique view is refused
+  checks.level = r.ok ? r.tiltDeg <= MAX_TILT_DEG : false;
   checks.edges = !!seatPts && (pose.widthSource === 'edges' || (prof && prof.seat.length >= 2));
   out.overlay.finger = seatPts;
   if (prof?.knuckle) out.overlay.knuckle = prof.knuckle;
-  if (!r.ok) { out.reason = r.reason === 'size-mismatch' ? 'ref-size' : r.reason === 'hand-on-card' ? 'hand-on-card' : r.reason === 'aspect' ? 'ref-tilt' : 'no-ref'; return out; }
-  if (!checks.edges) { out.reason = 'no-edges'; return out; }
+  if (!r.ok) { out.reason = r.reason === 'size-mismatch' ? 'ref-size' : r.reason === 'hand-on-card' ? 'hand-on-card' : r.reason === 'aspect' ? 'ref-shape' : 'no-ref'; out.refReason = r.reason || null; return out; }
+  if (!checks.edges) { out.reason = out.fingerCut ? 'finger-cut' : 'no-edges'; return out; }
+  if (!checks.level) { out.reason = 'not-level'; return out; }
+  if (!checks.flat) { out.reason = 'not-flat'; return out; }
   const fw = fingerWidthMm(r, seatPts.a, seatPts.b, { imageW: W, imageH: H });
   let knMm = null;
   if (prof?.knuckle) knMm = fingerWidthMm(r, prof.knuckle.a, prof.knuckle.b, { imageW: W, imageH: H }).mm;
   const pxPerMm = 1 / r.mmPerPx;
   const edgeRel = Math.sqrt((0.6 / seatPx) ** 2 + seatPts.spreadRel ** 2); // ~0.6 px edge noise per side pair
   const sigmaRel = Math.sqrt(edgeRel ** 2 + r.quality.relErr ** 2 + 0.01 ** 2); // 1 %: height-correction / FOV assumption
+  // physically implausible widths are edge errors (two fingers / a shadow taken as one finger, a crease):
+  // adult ring-seat widths are ~12–25 mm, and the seat is not much wider than the PIP knuckle
+  const FW = finger === 'thumb' ? [14, 30] : [11, 25];
+  if (!(fw.mm > FW[0] && fw.mm < FW[1]) || (knMm && fw.mm > knMm * 1.15)) {
+    out.reason = 'no-edges'; out.implausible = { widthMm: fw.mm, knuckleMm: knMm }; checks.edges = false; return out;
+  }
   const est = estimateRingSize({ widthMm: fw.mm, knuckleMm: knMm, finger, sigmaRel });
   out.ok = true;
   out.sample = {
     circumferenceMm: est.circumferenceMm, widthMm: fw.mm, widthPx: seatPx, knuckleMm: knMm, mmPerPx: r.mmPerPx, pxPerMm,
     sigmaRel, tiltDeg: r.tiltDeg, heightCorr: fw.heightCorr, refCenter: r.center, refSizePx: 1 / r.mmPerPx, fingerCenter: { x: (seatPts.a.x + seatPts.b.x) / 2, y: (seatPts.a.y + seatPts.b.y) / 2 },
-    refQuality: clamp(r.quality.coverage * 1.1, 0, 1) * clamp(r.quality.inlierFrac * 1.15, 0, 1),
+    refQuality: clamp(r.quality.coverage * 1.1, 0, 1) * clamp(r.quality.inlierFrac * 1.15, 0, 1) * (r.palmOdd ? 0.6 : 1),
+    flatNz: nz,
   };
   out.estimate = est;
   return out;
 }
 
 /** Final result from one or more samples. */
-export function summarize(samples, finger = 'ring') {
+export function summarize(samples, finger = 'ring', extra = {}) {
   if (!samples.length) return null;
   const agg = aggregateSamples(samples);
   const w = aggregateSamples(samples, 'widthMm');
@@ -1418,7 +1901,18 @@ export function summarize(samples, finger = 'ring') {
   const tiltDeg = median(samples.map((s) => s.tiltDeg));
   const refQuality = median(samples.map((s) => s.refQuality));
   const rawSpreadRel = samples.length > 2 ? agg.spread / agg.value : 0;
-  const conf = confidenceFor({ sigmaRel: Math.max(sigmaRel, rawSpreadRel * 0.6), pxPerMm, tiltDeg, n: samples.length, refQuality });
+  const flatNz = median(samples.map((x) => x.flatNz ?? 1));
+  let conf = confidenceFor({ sigmaRel: Math.max(sigmaRel, rawSpreadRel * 0.6), pxPerMm, tiltDeg, n: samples.length, refQuality, flatNz });
+  // sizes at the far ends of the table are rare in adults and are the typical signature of a scale error
+  // (wrong reference edge, wrong coin): never present them with more than low confidence
+  const unusual = C < 47 || C > 70;
+  if (unusual) conf = { score: Math.min(conf.score, 0.3), level: 'low' };
+  // many frames thrown away as outliers: the kept ones agree, but the measurement itself was unstable
+  const rawN = extra.rawN ?? samples.length;
+  if (rawN > samples.length) {
+    const sc = clamp(conf.score - 0.5 * (1 - samples.length / rawN), 0, 1);
+    conf = { score: sc, level: sc >= 0.72 ? 'high' : sc >= 0.45 ? 'medium' : 'low' };
+  }
   return {
     ...est,
     circumferenceMm: C,
@@ -1429,66 +1923,209 @@ export function summarize(samples, finger = 'ring') {
     range: [clampS(Math.min(Math.round(C - sigmaMm - 40), eq.tr)), clampS(Math.max(Math.round(C + sigmaMm - 40), eq.tr))],
     diameterMm: eq.diameterMm, eu: eq.eu, us: eq.us,
     widthMm: w.value, knuckleMm: kn.n ? kn.value : null,
-    n: samples.length, spreadMm: agg.spread, pxPerMm, tiltDeg, confidence: conf.level, confidenceScore: conf.score,
+    unusual,
+    n: samples.length, rawN: extra.rawN ?? samples.length, spreadMm: agg.spread, pxPerMm, tiltDeg, flatNz, confidence: conf.level, confidenceScore: conf.score,
     finger,
   };
 }
 
 /* ======================================================================================= stateful sizer */
+/** Robust subset: samples within max(3 MAD, 2.5 %) of the median circumference. */
+export function rejectOutliers(samples, key = 'circumferenceMm') {
+  if (samples.length < 4) return samples.slice();
+  const v = samples.map((x) => x[key]);
+  const m = median(v), d = Math.max(1.4826 * mad(v, m) * 3, 0.025 * m);
+  return samples.filter((x) => Math.abs(x[key] - m) <= d);
+}
+
+/** Live completion rule (see createSizer): enough samples, and either consistent or simply many. */
+export const LIVE_RULE = { minSamples: 8, consistentRel: 0.03, maxSamples: 14, slowAfterMs: 9000, slowMin: 5 };
+
 /**
  * Live / photo sizing session.
  *   const s = createSizer({ refId:'try-1', finger:'ring', measureWidth, createWorkCanvas })
- *   s.feed({ imageData, source, pose, t }) -> { status, analysis, progress, done, result }
+ *   s.feed({ imageData, source, pose, t }) -> { status, analysis, progress, done, result, n, target }
  *   s.photo({ imageData, source, pose })   -> same, one shot (fine sampling)
- * Live: a frame becomes a sample only when the reference is found, the finger edges are measured, the
- * hand is flat, the camera roughly level, and both the reference and the finger moved < 4 % of the
- * reference size since the previous good frame (steady). Done after `targetSamples` samples.
+ *   s.finishEarly() -> result from what was collected (≥ 3 samples) or null (timeout path)
+ *
+ * Live (redesigned after field reports of "no measurement ever arrives" on a handheld phone): every frame
+ * whose reference is found, finger edges measured, camera tilt ≤ MAX_TILT_DEG and hand not on its side is a
+ * sample. There is NO stillness requirement (hand tremor moves a handheld frame several px each frame);
+ * gross motion (reference jumped > 25 % of its size since the previous analysed frame -> motion blur) is
+ * skipped. Done when ≥ minSamples samples agree within consistentRel (robust spread), or at maxSamples,
+ * or after slowAfterMs with ≥ slowMin samples; the median after outlier rejection is the value and the
+ * measured spread widens the stated range / lowers the confidence.
  */
 export function createSizer(o = {}) {
   const ref = REFERENCES[o.refId] || REFERENCES['try-1'];
   const finger = o.finger || 'ring';
-  const target = o.targetSamples || 15;
+  const rule = { ...LIVE_RULE, ...(o.rule || {}) };
+  const target = o.targetSamples || rule.minSamples;
   const wc = o.workCanvas || (o.createWorkCanvas ? o.createWorkCanvas() : null);
-  let samples = [], last = null, result = null, frames = 0, startedAt = null;
+  let samples = [], prevRef = null, result = null, frames = 0, firstSampleT = null;
+  const counts = {};
 
-  function status(an, steady) {
+  function status(an, moving) {
     const c = an.checks;
-    return { hand: c.hand, ref: c.ref, flat: c.flat && c.level, edges: c.edges, steady, reason: an.reason || null, tiltDeg: an.ref?.tiltDeg ?? null };
+    const blocker = an.ok ? (moving ? 'moving' : null) : an.reason || 'no-ref';
+    return {
+      hand: c.hand, ref: c.ref, flat: c.flat, level: c.level, edges: c.edges, steady: !moving,
+      reason: an.reason || null, blocker, refReason: an.refReason || an.ref?.reason || null,
+      tiltDeg: an.ref?.ok ? an.ref.tiltDeg : null, pxPerMm: an.ref?.ok ? 1 / an.ref.mmPerPx : null,
+      widthSource: an.widthSource || null, flatNz: an.flatNz ?? null,
+    };
+  }
+  function spreadRel(list) {
+    if (list.length < 3) return 1;
+    const v = list.map((x) => x.circumferenceMm);
+    const m = median(v);
+    return (1.4826 * mad(v, m)) / m;
+  }
+  function finalize() {
+    const keep = rejectOutliers(samples);
+    return summarize(keep.length >= 3 ? keep : samples, finger, { rawN: samples.length });
   }
 
   return {
-    ref, finger, target,
+    ref, finger, target, rule,
     get samples() { return samples.slice(); },
     get result() { return result; },
-    reset() { samples = []; last = null; result = null; frames = 0; startedAt = null; },
+    get counts() { return { ...counts }; },
+    reset() { samples = []; prevRef = null; result = null; frames = 0; firstSampleT = null; for (const k in counts) delete counts[k]; },
     feed({ imageData, source, pose, t = 0 }) {
       frames++;
-      if (startedAt == null) startedAt = t;
       const an = analyzeFrame({ imageData, source, pose, ref, finger, measureWidth: o.measureWidth, workCanvas: wc, fine: false });
-      let steady = false;
+      an.widthSource = pose?.widthSource || null;
+      let moving = false;
       if (an.ok) {
         const sm = an.sample;
-        if (last) {
-          const tol = 0.04 * sm.refSizePx * (ref.kind === 'card' ? ref.widthMm : ref.diameterMm) ;
-          const dr = hyp(sm.refCenter.x - last.refCenter.x, sm.refCenter.y - last.refCenter.y);
-          const df = hyp(sm.fingerCenter.x - last.fingerCenter.x, sm.fingerCenter.y - last.fingerCenter.y);
-          steady = dr < tol && df < tol;
+        const sizePx = sm.refSizePx * (ref.kind === 'card' ? ref.widthMm : ref.diameterMm);
+        if (prevRef && t - prevRef.t < 400) moving = hyp(sm.refCenter.x - prevRef.c.x, sm.refCenter.y - prevRef.c.y) > 0.25 * sizePx;
+        prevRef = { c: sm.refCenter, t };
+        if (!moving) {
+          sm.t = t;
+          samples.push(sm);
+          if (firstSampleT == null) firstSampleT = t;
         }
-        last = sm;
-        const good = steady && an.checks.flat && an.checks.level;
-        if (good) samples.push(sm);
-      } else if (an.checks.ref === false) {
-        last = null;
-      }
-      const done = samples.length >= target;
-      if (done && !result) result = summarize(samples, finger);
-      return { status: status(an, steady), analysis: an, progress: Math.min(1, samples.length / target), done, result, frames };
+      } else if (an.ref?.ok) prevRef = { c: an.ref.center, t };
+      const key = an.ok ? (moving ? 'moving' : 'ok') : an.reason || 'no-ref';
+      counts[key] = (counts[key] || 0) + 1;
+      const n = samples.length;
+      const consistent = n >= rule.minSamples && spreadRel(rejectOutliers(samples)) <= rule.consistentRel;
+      const slow = n >= rule.slowMin && firstSampleT != null && t - firstSampleT >= rule.slowAfterMs;
+      const done = !result && (consistent || n >= rule.maxSamples || slow);
+      if (done) result = finalize();
+      const progress = Math.min(1, n / rule.minSamples);
+      return { status: status(an, moving), analysis: an, progress, done: !!result, result, frames, n, target: rule.minSamples };
+    },
+    /** timeout path: a result from what was collected (lower confidence, wider range), or null */
+    finishEarly(min = 3) {
+      if (result) return result;
+      if (samples.length < min) return null;
+      result = finalize();
+      result.partial = true;
+      // few frames: the spread is barely known -> one more size of margin each side, never "high"
+      result.range = [clamp(result.range[0] - 1, 5, 30), clamp(result.range[1] + 1, 5, 30)];
+      if (samples.length < 5) { result.confidence = 'low'; result.confidenceScore = Math.min(result.confidenceScore, 0.4); }
+      else if (result.confidence === 'high') { result.confidence = 'medium'; result.confidenceScore = Math.min(result.confidenceScore, 0.7); }
+      return result;
     },
     photo({ imageData, source, pose, otherHands = null }) {
       const an = analyzeFrame({ imageData, source, pose, ref, finger, measureWidth: o.measureWidth, workCanvas: wc, fine: true, otherHands });
+      an.widthSource = pose?.widthSource || null;
       samples = an.ok ? [an.sample] : [];
       result = an.ok ? summarize(samples, finger) : null;
-      return { status: status(an, true), analysis: an, progress: an.ok ? 1 : 0, done: an.ok, result };
+      return { status: status(an, false), analysis: an, progress: an.ok ? 1 : 0, done: an.ok, result, n: samples.length, target: 1 };
     },
   };
 }
+
+/* ======================================================================================= planar pose */
+/**
+ * Rigid pose of a flat rectangle (w × h mm) from its 4 image corners with a pinhole camera (focal f,
+ * principal point = image centre): 6 parameters fitted to 8 corner coordinates (Gauss-Newton), instead of
+ * the exact 8-parameter homography. The homography is exact at the corners but extrapolates corner noise
+ * badly: ±2 px of corner noise moves the scale 250 px away from the card by 2–6 %; the rigid pose
+ * roughly halves that. Returns { H (image -> plane mm, row-major 9), tiltDeg, rmsPx } or null.
+ */
+export function planarPose(corners, wMm, hMm, geo) {
+  const obj = [[0, 0], [wMm, 0], [wMm, hMm], [0, hMm]];
+  const H0 = homography(obj.map(([x, y]) => ({ x, y })), corners); // plane -> image
+  if (!H0) return null;
+  const f = geo.f, cx = geo.cx, cy = geo.cy;
+  const col = (j) => [(H0[j] - cx * H0[6 + j]) / f, (H0[3 + j] - cy * H0[6 + j]) / f, H0[6 + j]];
+  let b1 = col(0), b2 = col(1), b3 = col(2);
+  const lam = 2 / (hyp(...b1) + hyp(...b2));
+  let r1 = b1.map((v) => v * lam), r2 = b2.map((v) => v * lam), t = b3.map((v) => v * lam);
+  if (t[2] < 0) { r1 = r1.map((v) => -v); r2 = r2.map((v) => -v); t = t.map((v) => -v); }
+  // orthonormalise (symmetric): average the two directions' error
+  const nr = (v) => { const L = hyp(...v) || 1; return v.map((x) => x / L); };
+  const crs = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  r1 = nr(r1); r2 = nr(r2);
+  const bis = nr(r1.map((v, i) => v + r2[i])), r3 = nr(crs(r1, r2)), perp = nr(crs(r3, bis));
+  const s2 = Math.SQRT1_2;
+  r1 = bis.map((v, i) => s2 * (v - perp[i])); r2 = bis.map((v, i) => s2 * (v + perp[i]));
+  let R = [r1, r2, crs(r1, r2)]; // columns
+  // Rodrigues vector from R (columns c0,c1,c2 -> matrix M[i][j] = R[j][i])
+  const M = [[R[0][0], R[1][0], R[2][0]], [R[0][1], R[1][1], R[2][1]], [R[0][2], R[1][2], R[2][2]]];
+  const tr = M[0][0] + M[1][1] + M[2][2];
+  const ang = Math.acos(clamp((tr - 1) / 2, -1, 1));
+  let rv = [0, 0, 0];
+  if (ang > 1e-6) { const k = ang / (2 * Math.sin(ang)); rv = [(M[2][1] - M[1][2]) * k, (M[0][2] - M[2][0]) * k, (M[1][0] - M[0][1]) * k]; }
+  const rot = (v) => {
+    const th = hyp(...v);
+    if (th < 1e-12) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const k = v.map((x) => x / th), c = Math.cos(th), s = Math.sin(th), C = 1 - c;
+    return [[c + k[0] * k[0] * C, k[0] * k[1] * C - k[2] * s, k[0] * k[2] * C + k[1] * s],
+      [k[1] * k[0] * C + k[2] * s, c + k[1] * k[1] * C, k[1] * k[2] * C - k[0] * s],
+      [k[2] * k[0] * C - k[1] * s, k[2] * k[1] * C + k[0] * s, c + k[2] * k[2] * C]];
+  };
+  const proj = (p) => {
+    const Mr = rot(p.slice(0, 3)), tt = p.slice(3);
+    return obj.map(([X, Y]) => {
+      const x = Mr[0][0] * X + Mr[0][1] * Y + tt[0], y = Mr[1][0] * X + Mr[1][1] * Y + tt[1], z = Mr[2][0] * X + Mr[2][1] * Y + tt[2];
+      return [f * x / z + cx, f * y / z + cy];
+    });
+  };
+  const resid = (p) => { const q = proj(p); const r = []; for (let i = 0; i < 4; i++) { r.push(q[i][0] - corners[i].x, q[i][1] - corners[i].y); } return r; };
+  let p = [...rv, ...t];
+  let r = resid(p), e = r.reduce((a, v) => a + v * v, 0);
+  let mu = 1e-3;
+  for (let it = 0; it < 40; it++) {
+    const J = [];
+    for (let j = 0; j < 6; j++) {
+      const d = j < 3 ? 1e-6 : 1e-5 * Math.max(1, Math.abs(p[5]));
+      const pp = p.slice(); pp[j] += d;
+      const rr = resid(pp);
+      J.push(rr.map((v, i) => (v - r[i]) / d));
+    }
+    const JtJ = [], g = [];
+    for (let a = 0; a < 6; a++) {
+      JtJ.push(Float64Array.from({ length: 6 }, (_, b) => J[a].reduce((acc, v, i) => acc + v * J[b][i], 0)));
+      g.push(-J[a].reduce((acc, v, i) => acc + v * r[i], 0));
+    }
+    let improved = false;
+    for (let tries = 0; tries < 8 && !improved; tries++) {
+      const A = JtJ.map((row, a) => Float64Array.from(row, (v, b) => (a === b ? v * (1 + mu) + 1e-12 : v)));
+      const dp = solve(A, Float64Array.from(g));
+      if (!dp) { mu *= 10; continue; }
+      const pn = p.map((v, i) => v + dp[i]);
+      const rn = resid(pn), en = rn.reduce((acc, v) => acc + v * v, 0);
+      if (en < e) { const rel = (e - en) / (e + 1e-12); p = pn; r = rn; e = en; mu = Math.max(1e-7, mu / 5); improved = true; if (rel < 1e-7) it = 99; }
+      else mu *= 10;
+    }
+    if (!improved) break;
+  }
+  const Mr = rot(p.slice(0, 3)), tt = p.slice(3);
+  if (!(tt[2] > 0)) return null;
+  // plane -> image: K [r1 r2 t]
+  const Hp = [
+    f * Mr[0][0] + cx * Mr[2][0], f * Mr[0][1] + cx * Mr[2][1], f * tt[0] + cx * tt[2],
+    f * Mr[1][0] + cy * Mr[2][0], f * Mr[1][1] + cy * Mr[2][1], f * tt[1] + cy * tt[2],
+    Mr[2][0], Mr[2][1], tt[2]];
+  const Hi = invert3(Hp);
+  if (!Hi) return null;
+  const k = Hi[8];
+  return { H: Hi.map((v) => v / k), tiltDeg: (Math.acos(clamp(Math.abs(Mr[2][2]), 0, 1)) * 180) / Math.PI, rmsPx: Math.sqrt(e / 8), distMm: tt[2] };
+}
+export const _cardDbg = { scoreQuad, edgeSegments, mergeCollinear, supportMap, sideSupport, planeGeometry };

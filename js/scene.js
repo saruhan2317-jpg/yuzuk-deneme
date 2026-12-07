@@ -3,7 +3,7 @@
 // (+x right, +y up, +z toward camera) by flipping y and z: three = (x, -y, -z). Two flips = a proper rotation,
 // so handedness is preserved.
 import * as THREE from 'three';
-import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection } from './rings.js';
+import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js';
 
 const FIT_BASE = 1.02;          // ring inner diameter = finger width × 1.02 × fitEase (a ring is a hair bigger than the finger)
 const OCCLUDER_SCALE = 0.975;   // occluder radius relative to finger radius (keeps it safely inside the ring)
@@ -115,12 +115,14 @@ export function createTryOnScene(canvas) {
     ring = applyEnvironment(buildRing(spec, inner), renderer);
     root.add(ring);
     const rf = fingerDiameterMm / 2;
-    const halfLen = Math.max(spec.bandWidthMm * 0.5 + 6, fingerDiameterMm * 1.3);
+    // footprint along the finger (double / chevron / bypass bands are wider than bandWidthMm)
+    const foot = typeof ringFootprintMm === 'function' ? ringFootprintMm(spec) : spec.bandWidthMm;
+    const halfLen = Math.max(foot * 0.5 + 6, fingerDiameterMm * 1.3);
     occluder.scale.set(rf * OCCLUDER_SCALE, halfLen * 2, rf * OCCLUDER_SCALE);
-    const shadowHalf = spec.bandWidthMm * 0.5 + 4.0;
+    const shadowHalf = foot * 0.5 + 4.0;
     shadow.scale.set(rf * SHADOW_SCALE, shadowHalf * 2, rf * SHADOW_SCALE);
     // shader works in the geometry's unit space: y in [-0.5, 0.5] -> convert band half-width / falloff
-    shadowMat.uniforms.halfWidth.value = (spec.bandWidthMm * 0.5 - 0.15) / (shadowHalf * 2);
+    shadowMat.uniforms.halfWidth.value = (foot * 0.5 - 0.15) / (shadowHalf * 2);
     shadowMat.uniforms.falloff.value = 1.3 / (shadowHalf * 2);
     info.innerDiameterMm = inner;
   }

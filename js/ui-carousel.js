@@ -2,8 +2,10 @@
 // Cards sit on a curved arc; the front card is the selected ring. Drag / swipe, horizontal trackpad
 // scroll, arrow keys, prev/next, dots and tap-on-side-card all select. Loops with shortest offsets.
 //
-// createRingCarousel({ root, ring, dots, prev, next, live, onSelect })
-//   .setItems([{ id, name, sub, title }])   builds .ring-card buttons (with .ring-thumb / .ring-name / .ring-sub)
+// createRingCarousel({ root, ring, dots, prev, next, live, onSelect, onView })
+//   .setItems([{ id, name, sub, title, isNew }])   builds .ring-card buttons (with .ring-thumb / .ring-name / .ring-sub)
+//   onView(ids)                             called when the front settles: ids of the cards around the front (lazy thumbnails)
+//   .nearIds(k)                             ids of the visible cards within ±k of the front
 //   .setActive(id)                          programmatic, no onSelect
 //   .setFilter(ids | null, {keepActive})    show only these ids (search / category); returns visible count;
 //                                           keepActive:false starts at the first visible item
@@ -11,7 +13,8 @@
 
 const reducedMq = matchMedia('(prefers-reduced-motion: reduce)');
 
-export function createRingCarousel({ root, ring, dots, prev, next, live, onSelect }) {
+export function createRingCarousel({ root, ring, dots, prev, next, live, onSelect, onView }) {
+  const NEAR = 3;   // cards further than this from the front are taken out of rendering (display: none) — 100 3D layers are too many for a phone
   let cards = [];       // all card elements
   let list = [];        // visible card elements (filter)
   let pos = 0, active = 0;
@@ -40,8 +43,16 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
       el.style.filter = a < 0.05 ? '' : `brightness(${1 - Math.min(a, 3) * 0.17})`;
       el.style.zIndex = String(100 - Math.round(a * 10));
       el.style.pointerEvents = a > 2.6 ? 'none' : '';
+      el.classList.toggle('rc-far', a > NEAR + 0.5);
     }
   }
+  function nearIds(k = NEAR) {
+    const m = n(), out = [];
+    if (!m) return out;
+    for (let d = 0; d <= k; d++) for (const s of d ? [1, -1] : [1]) { const i = ((active + s * d) % m + m) % m; const id = list[i]?.dataset.ring; if (id && !out.includes(id)) out.push(id); }
+    return out;
+  }
+  const notifyView = () => { try { onView?.(nearIds()); } catch { /* ignore */ } };
 
   function syncActive(announce) {
     list.forEach((el, j) => {
@@ -76,6 +87,7 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
     pos = active;  // keep pos normalised so offsets stay small
     layout();
     syncActive(user);
+    notifyView();
     if (user) onSelect?.(list[active].dataset.ring);
   }
 
@@ -90,6 +102,7 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
       b.dataset.name = it.name;
       b.setAttribute('aria-pressed', 'false');
       b.innerHTML = '<span class="ring-thumb"><svg aria-hidden="true"><use href="#i-ring"/></svg></span><span class="ring-name"></span><span class="ring-sub"></span>';
+      if (it.isNew) { const nb = document.createElement('span'); nb.className = 'ring-badge'; nb.textContent = 'Yeni'; b.append(nb); }
       b.querySelector('.ring-name').textContent = it.name;
       b.querySelector('.ring-sub').textContent = it.sub || '';
       b.title = it.title || it.name;
@@ -107,6 +120,7 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
     active = 0; pos = 0;
     layout();
     syncActive(false);
+    notifyView();
   }
 
   function setActive(id) {
@@ -131,6 +145,7 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
     } else emptyEl?.remove();
     still();
     syncActive(false);
+    notifyView();
     return list.length;
   }
 
@@ -245,5 +260,5 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
   addEventListener('resize', onResize);
   if (typeof ResizeObserver === 'function') new ResizeObserver(onResize).observe(root);
 
-  return { setItems, setActive, setFilter, relayout: layout, get activeId() { return list[active]?.dataset.ring || null; }, get index() { return active; }, get count() { return n(); } };
+  return { setItems, setActive, setFilter, nearIds, relayout: layout, get activeId() { return list[active]?.dataset.ring || null; }, get index() { return active; }, get count() { return n(); } };
 }

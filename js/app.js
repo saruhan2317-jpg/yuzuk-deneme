@@ -31,7 +31,8 @@ const FINGERS = [
   { id: 'ring', short: 'Yüzük', label: 'Yüzük parmağı' },
   { id: 'pinky', short: 'Serçe', label: 'Serçe parmağı' },
 ];
-const STONE_SHAPES = { round: 'yuvarlak', oval: 'oval', princess: 'prenses', emerald: 'zümrüt kesim', pear: 'damla', marquise: 'markiz', cushion: 'yastık', baguette: 'baget' };
+const STONE_SHAPES_FALLBACK = { round: 'yuvarlak', oval: 'oval', princess: 'prenses', emerald: 'zümrüt kesim', pear: 'damla', marquise: 'markiz', cushion: 'yastık', baguette: 'baget' };
+const shapeLabel = (shape) => (rings?.STONE_SHAPES || STONE_SHAPES_FALLBACK)[shape] || STONE_SHAPES_FALLBACK[shape] || shape || '';
 const HAND_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
   [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
@@ -67,6 +68,7 @@ const el = {
   info: $('#info'), modal: $('#snap-modal'), snapImg: $('#snap-img'), snapDownload: $('#snap-download'),
   carousel: $('#ring-carousel'), rcDots: $('#rc-dots'), rcPrev: $('#rc-prev'), rcNext: $('#rc-next'), rcLive: $('#rc-live'),
   btnOpenCamera: $('#btn-open-camera'), footer: $('#alt'),
+  gridToggle: $('#grid-toggle'), grid: $('#ring-grid'), gridCount: $('#grid-count'),
   sizeSource: $('#size-source'), catList: $('#cat-list'), guide: $('#guide'), szModal: $('#sizing-modal'), szHud: $('#sz-hud'),
 };
 let carousel = null;     // ui-carousel instance (ring picker)
@@ -261,7 +263,7 @@ function ringSubtitle(spec) {
     const st = spec.stone;
     const parts = [];
     if (st.carat) parts.push(`${fmt(st.carat, 2)} ct`);
-    if (st.shape) parts.push(STONE_SHAPES[st.shape] || st.shape);
+    if (st.shape) parts.push(shapeLabel(st.shape));
     return parts.join(' · ');
   }
   return `${fmt(spec.bandWidthMm, 1)} mm bant`;
@@ -273,13 +275,32 @@ function buildRingPicker() {
   carousel = createRingCarousel({
     root: el.carousel, ring: el.ringList, dots: el.rcDots, prev: el.rcPrev, next: el.rcNext, live: el.rcLive,
     onSelect: (id) => selectRing(id),
+    // thumbnails only for the cards around the front (cards further away are not rendered at all)
+    onView: (ids) => thumbs.want('carousel', ids),
   });
-  carousel.setItems(RINGS.map((spec) => ({ id: spec.id, name: spec.name, sub: ringSubtitle(spec), title: spec.description || spec.name })));
-  queueThumbnails(RINGS.slice());
+  carousel.setItems(RINGS.map((spec) => ({ id: spec.id, name: spec.name, sub: ringSubtitle(spec), title: spec.description || spec.name, isNew: !!spec.isNew })));
+  updateGridCount(RINGS.length);
+  el.gridToggle?.addEventListener('click', () => setGridOpen(el.grid.hidden));
 }
 
 /* ------------------------------------------------------------------ collection search (navbar) */
 const normalize = (t) => String(t || '').toLocaleLowerCase('tr').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ı/g, 'i');
+// one normalised haystack per ring: name, description, tags, shape, gem, metal(s), setting, category, "yeni"
+let searchIndex = null;
+function buildSearchIndex() {
+  const SET = { prong: 'tırnak', bezel: 'bezel kapalı yuva', halo: 'halo', pave: 'pave pırlanta sıra', eternity: 'tamtur sonsuzluk eternity', row: 'sıra', channel: 'kanal', flush: 'gömme', cluster: 'çiçek cluster', station: 'istasyon', pearl: 'inci' };
+  const catLabel = (id) => ringCategories().find((c) => c.id === id)?.label || '';
+  searchIndex = new Map(rings.RINGS.map((r) => {
+    const st = r.stone, parts = [r.name, r.description, (r.tags || []).join(' '), catLabel(r.category), r.isNew ? 'yeni trend' : ''];
+    for (const m of [r.metal, r.metal2, r.metal3, r.settingMetal]) if (m) parts.push(rings.METALS?.[m]?.label || m);
+    if (st) {
+      parts.push('taş', shapeLabel(st.shape), SET[st.setting] || '', rings.GEMS?.[st.gem || 'diamond'] || '', st.pair ? shapeLabel(st.pair.shape) + ' iki taş' : '');
+      if (!st.gem || st.gem === 'diamond') parts.push('pırlanta');
+    } else parts.push('taşsız bant');
+    if (r.category === 'alyans' || r.category === 'erkek') parts.push('alyans');
+    return [r.id, normalize(parts.join(' '))];
+  }));
+}
 function searchRings(query) {
   state.query = String(query || '');
   applyFilters();
@@ -303,6 +324,10 @@ function buildCategoryChips() {
     b.className = 'cat-chip';
     b.dataset.cat = id || '';
     b.textContent = label;
+    const n = id ? rings.RINGS.filter((r) => r.category === id).length : rings.RINGS.length;
+    const sn = document.createElement('span'); sn.className = 'cat-n'; sn.textContent = String(n);
+    b.append(sn);
+    b.setAttribute('aria-label', `${label}, ${n} model`);
     b.setAttribute('aria-pressed', String((id || null) === state.category));
     b.addEventListener('click', () => setCategory(id || null));
     box.append(b);
@@ -325,21 +350,24 @@ function applyFilters(startAtFirst = false) {
   const q = normalize(state.query).trim();
   const cat = state.category;
   if (!q && !cat) {
+    visibleIds = null;
+    applyGridFilter(); updateGridCount(all.length);
     carousel.setFilter(null, { keepActive: !startAtFirst });
     el.ringCount.textContent = `${all.length} model`;
     if (startAtFirst && all.length) selectRing(all[0].id);
     return;
   }
   const words = q ? q.split(/\s+/) : [];
-  const catLabel = (id) => ringCategories().find((c) => c.id === id)?.label || '';
+  if (!searchIndex) buildSearchIndex();
   const hits = all.filter((r) => {
     if (cat && r.category !== cat) return false;
     if (!words.length) return true;
-    const tags = r.stone ? `taş pırlanta ${STONE_SHAPES[r.stone.shape] || ''}` : 'alyans bant';
-    const hay = normalize([r.name, r.description, rings.METALS?.[r.metal]?.label, tags, catLabel(r.category)].join(' '));
+    const hay = searchIndex.get(r.id) || '';
     return words.every((w) => hay.includes(w));
   });
-  carousel.setFilter(hits.map((r) => r.id), { keepActive: !startAtFirst });
+  visibleIds = hits.map((r) => r.id);
+  applyGridFilter(); updateGridCount(hits.length);
+  carousel.setFilter(visibleIds, { keepActive: !startAtFirst });
   el.ringCount.textContent = hits.length ? `${hits.length} / ${all.length} model` : 'Sonuç yok';
   if (hits.length && (startAtFirst || !hits.some((r) => r.id === state.ringId))) selectRing(hits[0].id);
 }
@@ -348,30 +376,142 @@ function revealCollection() {
   el.carousel.closest('.card')?.scrollIntoView({ block: 'start' });
 }
 
-function queueThumbnails(queue) {
-  if (typeof rings.renderThumbnail !== 'function') return;
-  const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 30));
-  const next = () => {
-    const spec = queue.shift();
-    if (!spec) return;
-    try {
-      const url = rings.renderThumbnail(spec, 160);
-      Promise.resolve(url).then((u) => {
-        if (typeof u !== 'string' || !u) return;
-        const slot = el.ringList.querySelector(`[data-ring="${CSS.escape(spec.id)}"] .ring-thumb`);
-        if (!slot) return;
-        const img = new Image();
-        img.alt = '';
-        img.decoding = 'async';
-        img.src = u;
-        slot.replaceChildren(img);
-      }).catch((e) => console.warn('Küçük görsel oluşturulamadı', spec.id, e));
-    } catch (e) {
-      console.warn('Küçük görsel oluşturulamadı', spec.id, e);
+/* ------------------------------------------------------------------ lazy thumbnails
+ * One shared offscreen renderer (rings.renderThumbnail, no extra WebGL context); renders only what is wanted right
+ * now (cards around the carousel front, grid tiles near the viewport), one per idle slot, spaced out while the camera
+ * loop runs and paused while the stage is busy (photo detection / automatic sizing). Data URLs are cached in memory;
+ * nothing is rendered up front. */
+const thumbs = (() => {
+  const cache = new Map();          // id -> data URL ('' = failed)
+  const wanted = new Map();         // source ('carousel' | 'grid') -> Map(id -> priority)
+  let scheduled = false, rendered = 0, lastMs = 0, totalMs = 0;
+  const idle = (cb) => (window.requestIdleCallback ? requestIdleCallback(cb, { timeout: 700 }) : setTimeout(cb, 40));
+  const busy = () => !el.busy.hidden || !!sizing?.active || document.hidden;
+  function apply(id, url) {
+    for (const slot of document.querySelectorAll(`[data-ring="${CSS.escape(id)}"] .ring-thumb`)) {
+      const cur = slot.querySelector('img');
+      if (cur && cur.getAttribute('src') === url) continue;
+      const img = new Image();
+      img.alt = '';
+      img.decoding = 'async';
+      img.src = url;
+      slot.replaceChildren(img);
     }
-    idle(next, { timeout: 500 });
+  }
+  function next() {
+    let best = null, bp = -Infinity;
+    for (const m of wanted.values()) for (const [id, p] of m) if (!cache.has(id) && p > bp) { best = id; bp = p; }
+    return best;
+  }
+  function schedule() {
+    if (scheduled || !next() || typeof rings?.renderThumbnail !== 'function') return;
+    scheduled = true;
+    // yield between renders; leave the live camera loop plenty of room
+    setTimeout(() => idle(step), state.mode === 'live' ? Math.max(250, lastMs * 6) : 16);
+  }
+  function step() {
+    scheduled = false;
+    if (busy()) { scheduled = true; setTimeout(() => { scheduled = false; schedule(); }, 400); return; }
+    const id = next();
+    if (!id) return;
+    const spec = rings.RINGS.find((r) => r.id === id);
+    if (spec) {
+      try {
+        const t0 = performance.now();
+        const url = rings.renderThumbnail(spec, 160);
+        lastMs = performance.now() - t0; totalMs += lastMs;
+        rendered++;
+        if (typeof url === 'string' && url) { cache.set(id, url); apply(id, url); } else cache.set(id, '');
+      } catch (e) {
+        console.warn('Küçük görsel oluşturulamadı', id, e);
+        cache.set(id, '');
+      }
+    } else cache.set(id, '');
+    schedule();
+  }
+  return {
+    /** replace the wanted set of one source (earlier ids = higher priority) */
+    want(source, ids) {
+      const m = new Map();
+      ids.forEach((id, i) => { if (cache.get(id)) apply(id, cache.get(id)); else if (!cache.has(id)) m.set(id, (source === 'carousel' ? 1000 : 0) - i); });
+      wanted.set(source, m);
+      schedule();
+    },
+    add(source, id, prio = 0) {
+      if (cache.get(id)) { apply(id, cache.get(id)); return; }
+      if (!wanted.has(source)) wanted.set(source, new Map());
+      wanted.get(source).set(id, prio);
+      schedule();
+    },
+    drop(source, id) { wanted.get(source)?.delete(id); },
+    get stats() {
+      const pending = new Set(); for (const m of wanted.values()) for (const id of m.keys()) if (!cache.has(id)) pending.add(id);
+      return { cached: cache.size, rendered, pending: pending.size, avgMs: rendered ? totalMs / rendered : 0 };
+    },
   };
-  idle(next, { timeout: 500 });
+})();
+api.thumbs = thumbs;
+
+/* ------------------------------------------------------------------ "Tümünü gör" grid (DOM built on first open) */
+let gridBuilt = false, gridIo = null;
+let visibleIds = null;   // ids of the current filter (null = all)
+function buildGrid() {
+  if (gridBuilt || !el.grid) return;
+  gridBuilt = true;
+  const frag = document.createDocumentFragment();
+  for (const spec of rings.RINGS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'grid-tile';
+    b.dataset.ring = spec.id;
+    b.setAttribute('aria-pressed', String(spec.id === state.ringId));
+    b.title = spec.description || spec.name;
+    b.innerHTML = '<span class="ring-thumb"><svg aria-hidden="true"><use href="#i-ring"/></svg></span><span class="gt-name"></span>';
+    b.querySelector('.gt-name').textContent = spec.name;
+    if (spec.isNew) { const nb = document.createElement('span'); nb.className = 'ring-badge'; nb.textContent = 'Yeni'; b.append(nb); }
+    frag.append(b);
+  }
+  el.grid.append(frag);
+  el.grid.addEventListener('click', (e) => {
+    const t = e.target.closest('.grid-tile');
+    if (!t) return;
+    selectRing(t.dataset.ring);
+    revealStage();
+  });
+  if (typeof IntersectionObserver === 'function') {
+    let order = 0;
+    gridIo = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        const id = en.target.dataset.ring;
+        if (en.isIntersecting) thumbs.add('grid', id, -(order++));   // first seen, first rendered
+        else thumbs.drop('grid', id);
+      }
+    }, { rootMargin: '120px 0px' });
+    for (const t of el.grid.children) gridIo.observe(t);
+  } else {
+    thumbs.want('grid', rings.RINGS.slice(0, 12).map((r) => r.id));
+  }
+  applyGridFilter();
+}
+function setGridOpen(open) {
+  if (!el.grid || !el.gridToggle) return;
+  if (open) buildGrid();
+  el.grid.hidden = !open;
+  el.gridToggle.setAttribute('aria-expanded', String(open));
+  el.gridToggle.querySelector('.gt-label').textContent = open ? 'Listeyi kapat' : 'Tümünü gör';
+  if (!open) thumbs.want('grid', []);
+}
+function applyGridFilter() {
+  if (!gridBuilt) return;
+  const keep = visibleIds ? new Set(visibleIds) : null;
+  for (const t of el.grid.children) t.hidden = !!keep && !keep.has(t.dataset.ring);
+}
+function syncGridActive() {
+  if (!gridBuilt) return;
+  for (const t of el.grid.children) t.setAttribute('aria-pressed', String(t.dataset.ring === state.ringId));
+}
+function updateGridCount(n) {
+  if (el.gridCount) el.gridCount.textContent = String(n);
 }
 
 function buildMetalChips() {
@@ -413,6 +553,7 @@ function selectRing(id) {
   state.ringId = id;
   state.metal = spec.metal;
   carousel?.setActive(id);
+  syncGridActive();
   el.ringDesc.textContent = spec.description || '';
   syncMetalChips();
   applyRingToScene();
@@ -537,7 +678,7 @@ function updateInfo(force = false) {
     set('band', `${fmt(spec.bandWidthMm, 1)} mm` + (spec.bandThicknessMm ? ` <small>(kalınlık ${fmt(spec.bandThicknessMm, 1)} mm)</small>` : ''));
     if (spec.stone) {
       const st = spec.stone;
-      const shape = STONE_SHAPES[st.shape] || st.shape || '';
+      const shape = shapeLabel(st.shape) || '';
       const parts = [];
       if (st.diameterMm) parts.push(`Ø ${fmt(st.diameterMm, 1)} mm`);
       if (st.carat) parts.push(`${fmt(st.carat, 2)} ct`);
