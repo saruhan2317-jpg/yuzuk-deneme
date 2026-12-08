@@ -7,8 +7,8 @@
 // Everything is loaded from our own vendored files (no remote URLs).
 
 import { HandLandmarker } from '../vendor/mediapipe/vision_bundle.mjs';
-import * as M from './measure.js';
-import { OneEuroFilter, OneEuroVector } from './filters.js';
+import * as M from './measure.js?v=202612081133';
+import { OneEuroFilter, OneEuroVector } from './filters.js?v=202612081133';
 
 // The WasmFileset is built explicitly (not via FilesetResolver) so the paths are absolute URLs
 // derived from this module's location. CSP notes for the host page: MediaPipe injects the loader

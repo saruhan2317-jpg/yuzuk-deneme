@@ -11,7 +11,7 @@
 //   openCamera(), loadPhoto(file), revealStage(), hasHand() -> bool,
 //   catalog() -> { RINGS, METALS }, selectCatalog(id), thumbFor(id) -> dataURL|''  (suggestions)
 // }
-import * as CR from './custom-ring.js';
+import * as CR from './custom-ring.js?v=202612081133';
 
 const LS_KEY = 'yuzuk-deneme-ozel';
 const MAX_RINGS = 6;
@@ -626,7 +626,7 @@ export function createCustomFlow(host) {
     const params = {
       view: an.view, beta: Math.round(an.beta), roll: Math.round(an.roll * 10) / 10, flip: false,
       cx: an.cx, cy: an.cy, baseCx: an.view === 'angled' && an.hole ? an.hole.cx : an.cx, baseCy: an.view === 'angled' && an.hole ? an.hole.cy : an.cy,
-      rImg: an.rImg, bandPx: an.bandPx, headHalfPx: an.headHalfPx, headTopPx: an.headTopPx, headBotPx: an.headBotPx, headDropPx: an.headDropPx || 0,
+      rImg: an.rImg, bandPx: an.bandPx, headHalfPx: an.headHalfPx, headTopPx: an.headTopPx, headBotPx: an.headBotPx, headDropPx: an.headDropPx || 0, farV: 2,
       prof: !!an.prof, hideFar: !!an.hideFar, size: 1, along: 0, around: 0, trueKind: editing?.params.trueKind || null, trueMm: editing?.params.trueMm || 0, render: 'wrap',
     };
     const meta = { color: CR.ringColorStats(cut), t: Date.now(), auto: { view: an.view, beta: an.beta, roll: an.roll } };
@@ -898,11 +898,11 @@ export function createCustomFlow(host) {
         const image = await decodeStored(it.img);
         const params = it.params || {};
         let migrated = false;
-        if (params.hideFar && params.headDropPx === undefined) {
+        if (params.hideFar && !(params.farV >= 2)) {
           // saved before the head's lower part was kept: hide the interior in the picture, keep the head
           try {
             const an = CR.analyzeCutout(image);
-            params.headDropPx = an.headDropPx || 0;
+            params.headDropPx = an.headDropPx || 0; params.farV = 2;
             const fm = an.hideFar ? CR.farMask(image, an) : null;
             if (fm) { for (let i = 0; i < fm.length; i++) if (fm[i]) image.data[i * 4 + 3] = 0; CR.pushPullFill(image); }
             migrated = true;

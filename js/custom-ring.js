@@ -1126,7 +1126,9 @@ export function analyzeCutout(cut) {
     const bandH = meas.bandPx * sbb, nearTop = meas.rImg * cbb + 0.5 * bandH, nearLo = nearTop - bandH;
     const farHi = -meas.rImg * cbb + 0.5 * bandH;
     const rise = Math.max(0, meas.headTopPx - nearTop);
-    headDropPx = clamp(0.95 * rise - bandH, 0, 0.85 * Math.max(0, nearLo - farHi));
+    // never less than most of the head's half width: what is actually kept below the band is decided per pixel
+    // (sparkly stone vs smooth inner metal) in farMask, so a generous zone is safe
+    headDropPx = clamp(Math.max(0.95 * rise - bandH, 0.6 * meas.headHalfPx), 0, 0.85 * Math.max(0, nearLo - farHi));
   }
   return {
     ...frame, ...meas, headDropPx, elong, hideFar: profMode,
