@@ -937,6 +937,75 @@ function headSide(cut, m, roll, cx, cy) {
   return vote < 0 ? normDeg(roll + 180) : roll;
 }
 
+
+/**
+ * Silhouette profile of a ring without a visible hole, in the frame of its long axis. Fits the lower outline over the
+ * shoulders as c - b·sqrt(1 - t²) (the far arc of a flat hoop ellipse). Returns roll (head up), centre, k = b / A
+ * (≈ cos β of the photo camera), or null when the outline does not look like a hoop.
+ */
+function hoopFromProfile(m, W, H, fg) {
+  let roll = normDeg(fg.angle * 180 / Math.PI);
+  if (roll > 90) roll -= 180; if (roll < -90) roll += 180;
+  if (fg.major / Math.max(1, fg.minor) < 1.8) return null;
+  const tryRoll = (rollDeg) => {
+    const r = rollDeg * Math.PI / 180, e1x = Math.cos(r), e1y = Math.sin(r), e2x = Math.sin(r), e2y = -Math.cos(r);
+    const NB = 64; let aMin = 1e9, aMax = -1e9;
+    const pts = [];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (!m[y * W + x]) continue;
+      const dx = x - fg.cx, dy = y - fg.cy, a = dx * e1x + dy * e1y, v = dx * e2x + dy * e2y;
+      pts.push(a, v); if (a < aMin) aMin = a; if (a > aMax) aMax = a;
+    }
+    const A = (aMax - aMin) / 2, ac = (aMin + aMax) / 2;
+    const vMin = new Float32Array(NB).fill(1e9), vMax = new Float32Array(NB).fill(-1e9);
+    for (let k = 0; k < pts.length; k += 2) {
+      const b = clamp(Math.floor(((pts[k] - ac + A) / (2 * A)) * NB), 0, NB - 1);
+      if (pts[k + 1] < vMin[b]) vMin[b] = pts[k + 1]; if (pts[k + 1] > vMax[b]) vMax[b] = pts[k + 1];
+    }
+    // least squares vMin = c - b·s over the shoulders (outside a typical head)
+    let n = 0, ss = 0, sv = 0, sss = 0, ssv = 0;
+    for (let b = 0; b < NB; b++) {
+      const t = Math.abs(((b + 0.5) / NB) * 2 - 1);
+      if (t < 0.4 || t > 0.8 || vMin[b] > 1e8) continue;
+      const s = Math.sqrt(1 - t * t);
+      n++; ss += s; sv += vMin[b]; sss += s * s; ssv += s * vMin[b];
+    }
+    if (n < 8) return null;
+    const den = n * sss - ss * ss;
+    const slope = den > 1e-6 ? (n * ssv - ss * sv) / den : 0;
+    // head side: the top reaches further than the bottom
+    let up = -1e9, dn = 1e9; for (let b = 0; b < NB; b++) { if (vMax[b] > up) up = vMax[b]; if (vMin[b] < dn) dn = vMin[b]; }
+    return { k: -slope / Math.max(1, A), A, ac, e1x, e1y, up, dn };
+  };
+  const res = tryRoll(roll);
+  if (!res) return null;
+  // the head must be on the "up" side (it reaches clearly further than the band outline below)
+  const cx = fg.cx + res.ac * res.e1x, cy = fg.cy + res.ac * res.e1y;
+  return { roll, cx, cy, k: res.k };
+}
+
+/**
+ * Far half of the hoop (inner surface, engravings, hoop opening) of a near side-on shot, in cut-out pixels:
+ * 1 = would be behind the finger when worn (not drawn on the finger). Uses the fitted ellipse: everything below the
+ * near arc's band strip, inside the hoop's span. Null when the analysis did not ask for it (an.hideFar).
+ */
+export function farMask(cut, an) {
+  if (!an || !an.hideFar || an.view === 'top') return null;
+  const W = cut.width, H = cut.height, out = new Uint8Array(W * H);
+  const r = an.roll * Math.PI / 180, e1x = Math.cos(r), e1y = Math.sin(r), e2x = Math.sin(r), e2y = -Math.cos(r);
+  const be = an.beta * Math.PI / 180, cb = Math.cos(be), sb = Math.sin(be), R = an.rImg;
+  let n = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    if (cut.data[i * 4 + 3] < 20) continue;
+    const dx = x - an.cx, dy = y - an.cy, a = dx * e1x + dy * e1y, v = dx * e2x + dy * e2y;
+    if (Math.abs(a) >= R) continue;
+    const lo = cb * Math.sqrt(R * R - a * a) - 0.5 * an.bandPx * sb - 0.1 * an.bandPx;
+    if (v < lo) { out[i] = 1; n++; }
+  }
+  return n ? out : null;
+}
+
 /** Automatic fit guess. */
 export function analyzeCutout(cut) {
   const W = cut.width, H = cut.height;
@@ -956,7 +1025,7 @@ export function analyzeCutout(cut) {
     if (!hole || s.area > hole.area) hole = s;
   }
   const elong = fg.major / Math.max(1, fg.minor);
-  let view, roll, beta, cx, cy;
+  let view, roll, beta, cx, cy, prof = null, profMode = false;
   if (hole && hole.area > fg.area * 0.04) {
     view = 'angled';
     cx = hole.cx; cy = hole.cy;
@@ -965,6 +1034,13 @@ export function analyzeCutout(cut) {
     if (roll > 90) roll -= 180; if (roll < -90) roll += 180;
     roll = headSide(cut, m, roll, cx, cy);
     beta = clamp(Math.acos(clamp(hole.minor / Math.max(1, hole.major), 0.05, 0.98)) * 180 / Math.PI, 15, 80);
+  } else if ((prof = hoopFromProfile(m, W, H, fg)) && prof.k > 0.2) {
+    // no measurable hole, but the outline bows like a hoop seen nearly side-on (near arc up into the head, far arc
+    // bulging down): an angled shot whose interior / far half must be hidden on the finger
+    view = 'angled';
+    roll = prof.roll; cx = prof.cx; cy = prof.cy;
+    beta = clamp(Math.acos(clamp(prof.k, 0.05, 0.6)) * 180 / Math.PI, 50, 84);
+    profMode = true;
   } else {
     view = elong > 1.45 ? 'top' : 'angled';
     cx = fg.cx; cy = fg.cy;
@@ -975,10 +1051,10 @@ export function analyzeCutout(cut) {
       roll = headSide(cut, m, roll, cx, cy);
     }
   }
-  const frame = { view, roll, beta, cx, cy, flip: false };
+  const frame = { view, roll, beta, cx, cy, flip: false, prof: profMode };
   const meas = measureRing(cut, frame, m);
   return {
-    ...frame, ...meas, elong,
+    ...frame, ...meas, elong, hideFar: profMode,
     hole: hole ? { cx: hole.cx, cy: hole.cy, major: hole.major, minor: hole.minor, angle: hole.angle * 180 / Math.PI } : null,
     fg: { cx: fg.cx, cy: fg.cy, major: fg.major, minor: fg.minor, angle: fg.angle * 180 / Math.PI, area: fg.area },
   };
@@ -1027,7 +1103,21 @@ export function measureRing(cut, frame, mask) {
   const beta = (frame.view === 'top' ? 90 : frame.beta) * Math.PI / 180;
   const cosb = Math.cos(beta), sinb = Math.max(0.2, Math.sin(beta));
   let vc = 0, bandPx;
-  if (frame.view === 'top' || cosb < 0.26) {
+  if (frame.prof && frame.view !== 'top') {
+    // hoop seen nearly side-on without a hole: the outline over the shoulders spans both arcs,
+    // top = vc + b·s + w/2, bottom = vc - b·s - w/2 (b = rImg·cosβ, s = sqrt(1 - t²))
+    const ws = [], cs = [];
+    for (let b = 0; b < NB; b++) {
+      const a = binA(b), t = Math.abs(a) / rImg;
+      if (t < 0.5 || t > 0.9 || vMax[b] < vMin[b]) continue;
+      const s = Math.sqrt(Math.max(0, 1 - t * t));
+      ws.push(vMax[b] - vMin[b] - 2 * rImg * cosb * s); cs.push(vMax[b] - rImg * cosb * s);
+    }
+    // the far-arc fit overestimates b a little (its outer edge), which eats the band width: keep a typical minimum
+    // (band ≈ 0.15 of the hoop radius) and hang the strip from the measured top outline of the near arc
+    bandPx = Math.max(ws.length ? median(ws) : 0, rImg * 0.15) / sinb;
+    vc = (cs.length ? median(cs) : 0) - 0.5 * bandPx * sinb;
+  } else if (frame.view === 'top' || cosb < 0.26) {
     const mids = [], th = [];
     for (let b = 0; b < NB; b++) {
       const t = Math.abs(binA(b)) / rImg;
@@ -1060,7 +1150,7 @@ export function measureRing(cut, frame, mask) {
   }
   bandPx = clamp(bandPx, 2, rImg * (frame.view === 'top' ? 1.2 : 0.5));
   // head: central columns reaching clearly above (or, in a top view, below) the band
-  const isTop = frame.view === 'top' || cosb < 0.26;
+  const isTop = frame.view === 'top' || (cosb < 0.26 && !frame.prof);
   const bandTop = (a) => Math.sqrt(Math.max(0, rImg * rImg - a * a)) * cosb + 0.5 * bandPx * sinb;
   const bandBot = (a) => (isTop ? -0.5 * bandPx : -1e9);
   let headHalf = 0, headTop = 0, headBot = 0;

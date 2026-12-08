@@ -488,12 +488,19 @@ export function createCustomFlow(host) {
         return;
       }
       cur.ms = performance.now() - t0;
+      // near side-on shots: mark the far half of the hoop (hidden on the finger) in the preview
+      cur.far = null;
+      try {
+        const cut = CR.makeCutout(cur.src, cur.matte);
+        const fm = CR.farMask(cut, CR.analyzeCutout(cut));
+        if (fm) cur.far = { m: fm, box: cut.box, w: cut.width };
+      } catch (e) { cur.far = null; }
       drawCut();
       const st = cur.matte.stats;
       const kind = st.tiny ? 'tiny' : st.busy ? 'busy' : st.textured ? 'textured' : 'ok';
       const tip = q('tip');
       tip.dataset.kind = kind;
-      tip.textContent = TIPS[kind];
+      tip.textContent = TIPS[kind] + (cur.far ? ' Soluk görünen iç kısım (yüzüğün arka yarısı) parmakta otomatik gizlenir.' : '');
       q('undo').disabled = !cur.ops.length;
       q('busy').hidden = true;
     }, delay);
@@ -528,6 +535,11 @@ export function createCustomFlow(host) {
     const id = new ImageData(W, H);
     const d = id.data, s = src.data, a = matte.alpha;
     for (let i = 0; i < W * H; i++) { d[i * 4] = s[i * 4]; d[i * 4 + 1] = s[i * 4 + 1]; d[i * 4 + 2] = s[i * 4 + 2]; d[i * 4 + 3] = a[i]; }
+    const far = cur.far;
+    if (far) {
+      const { x: bx, y: by, w: bw, h: bh } = far.box;
+      for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) if (far.m[y * bw + x]) d[((y + by) * W + x + bx) * 4 + 3] *= 0.28;
+    }
     const t = document.createElement('canvas'); t.width = W; t.height = H;
     t.getContext('2d').putImageData(id, 0, 0);
     ctx.drawImage(t, v.x, v.y, v.w, v.h, 0, 0, cw, ch);
@@ -612,7 +624,7 @@ export function createCustomFlow(host) {
       view: an.view, beta: Math.round(an.beta), roll: Math.round(an.roll * 10) / 10, flip: false,
       cx: an.cx, cy: an.cy, baseCx: an.view === 'angled' && an.hole ? an.hole.cx : an.cx, baseCy: an.view === 'angled' && an.hole ? an.hole.cy : an.cy,
       rImg: an.rImg, bandPx: an.bandPx, headHalfPx: an.headHalfPx, headTopPx: an.headTopPx, headBotPx: an.headBotPx,
-      size: 1, along: 0, around: 0, trueKind: editing?.params.trueKind || null, trueMm: editing?.params.trueMm || 0, render: 'wrap',
+      prof: !!an.prof, hideFar: !!an.hideFar, size: 1, along: 0, around: 0, trueKind: editing?.params.trueKind || null, trueMm: editing?.params.trueMm || 0, render: 'wrap',
     };
     const meta = { color: CR.ringColorStats(cut), t: Date.now(), auto: { view: an.view, beta: an.beta, roll: an.roll } };
     let rec;
@@ -709,7 +721,7 @@ export function createCustomFlow(host) {
     persist();
   }
   function remeasure(p, rec) {
-    const frame = { view: p.view, beta: p.beta, roll: p.roll, cx: p.baseCx ?? p.cx, cy: p.baseCy ?? p.cy };
+    const frame = { view: p.view, beta: p.beta, roll: p.roll, cx: p.baseCx ?? p.cx, cy: p.baseCy ?? p.cy, prof: !!p.prof && p.view === 'angled' };
     const m = CR.measureRing(rec.image, frame);
     Object.assign(p, m);
   }

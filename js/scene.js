@@ -97,7 +97,7 @@ export function createTryOnScene(canvas) {
   const customFrag = /* glsl */`
     uniform sampler2D map; uniform mat3 uImg2Uv; uniform vec3 uGain; uniform float uPart;
     uniform float uAi; uniform float uCb; uniform float uSb; uniform float uHalfW; uniform float uFeather;
-    uniform float uHeadBelow; uniform float uHX;
+    uniform float uHeadBelow; uniform float uHX; uniform float uBelow; uniform float uHide; uniform float uCoreF;
     varying vec2 vImg; varying float vEdge;
     void main() {
       vec2 uv = (uImg2Uv * vec3(vImg, 1.0)).xy;
@@ -110,7 +110,11 @@ export function createTryOnScene(canvas) {
         float hi = mid + uHalfW * uSb, lo = mid - uHalfW * uSb;
         // keep the picture's own band rows under the head (down to one band width below the strip), so there is never
         // a see-through seam between the head and the wrapped band
-        float cutLow = lo - 2.0 * uHalfW * uSb;
+        float cutLow = lo - uBelow * uHalfW * uSb;
+        // far half hidden: away from the head core the card keeps only what rises above the band (the wrapped band
+        // draws the strip there), so the planar card and the curved band never show the strip twice
+        float core = uCoreF * uHX;
+        cutLow = mix(cutLow, hi + 0.6 * uHalfW * uSb, uHide * smoothstep(core + 2.0 * uFeather + 0.3, core + 4.0 * uFeather + 0.3, abs(vImg.x)));
         float w = smoothstep(cutLow - uFeather, cutLow + uFeather, vImg.y);
         w = max(w, uHeadBelow * (1.0 - smoothstep(lo - uFeather, lo + uFeather, vImg.y)));
         w *= 1.0 - smoothstep(uHX, uHX + 2.0 * uFeather + 0.4, abs(vImg.x));
@@ -118,7 +122,7 @@ export function createTryOnScene(canvas) {
       }
       if (uPart < 0.5 && uHX > 0.25) {
         // wrapped band: under the head the card draws the picture's band itself
-        a *= smoothstep(uHX * 0.85, uHX * 0.85 + 2.0 * uFeather + 0.3, abs(vImg.x));
+        a *= smoothstep(uHX * uCoreF, uHX * uCoreF + 2.0 * uFeather + 0.3, abs(vImg.x));
       }
       if (a < 0.004) discard;
       gl_FragColor = vec4(c.rgb * uGain, a);
@@ -127,7 +131,7 @@ export function createTryOnScene(canvas) {
     }`;
   const customUniforms = () => ({
     map: { value: null }, uImg2Uv: { value: new THREE.Matrix3() }, uGain: { value: new THREE.Vector3(1, 1, 1) }, uPart: { value: 0 },
-    uAi: { value: 10 }, uCb: { value: 0 }, uSb: { value: 1 }, uHalfW: { value: 1 }, uFeather: { value: 0.3 }, uHeadBelow: { value: 0 }, uHX: { value: 0 },
+    uAi: { value: 10 }, uCb: { value: 0 }, uSb: { value: 1 }, uHalfW: { value: 1 }, uFeather: { value: 0.3 }, uHeadBelow: { value: 0 }, uHX: { value: 0 }, uBelow: { value: 2 }, uHide: { value: 0 }, uCoreF: { value: 0.85 },
   });
   const mkCustomMat = (part) => {
     const m = new THREE.ShaderMaterial({
@@ -213,6 +217,9 @@ export function createTryOnScene(canvas) {
       u.uImg2Uv.value.set(s * e1x / (mmPerPx * W), e2x / (mmPerPx * W), cx / W, s * e1y / (mmPerPx * H), e2y / (mmPerPx * H), cy / H, 0, 0, 1);
       u.uAi.value = Ai; u.uCb.value = cb; u.uSb.value = sb; u.uHalfW.value = w / 2; u.uFeather.value = feather;
       u.uHeadBelow.value = top || flat ? 1 : 0; u.uHX.value = hX;
+      // far half / interior hidden (hoop seen side-on): the card stops just under the near arc
+      const hide = !!p.hideFar && !top && !flat;
+      u.uBelow.value = hide ? 0.15 : 2; u.uHide.value = hide ? 1 : 0; u.uCoreF.value = hide ? 0.5 : 0.85;
     }
     custom.cardMat.uniforms.uPart.value = flat ? 2 : 1;
     // band: across-finger picture coordinate a wraps onto the cylinder; the head keeps its true width, the rest of the
@@ -260,7 +267,7 @@ export function createTryOnScene(canvas) {
       const hx2 = Math.min(Ai, hX * 1.3 + 0.6);
       x0 = -hx2; x1 = hx2;
       v1 = Math.max(headTop, Ai * cb + w * sb) + 0.8;
-      v0 = top ? -(Math.max(headBot, w / 2) + 0.8) : Ai * cb - (w / 2) * sb - 2 * w * sb - 2 * feather - 0.3;
+      v0 = top ? -(Math.max(headBot, w / 2) + 0.8) : Ai * cb - (w / 2) * sb - (p.hideFar ? 0.15 : 2) * w * sb - 2 * feather - 0.3;
     }
     const base = Ai * cb, tP = (w / 2) * sb;
     // pivot (band top under the head) in ring space; card vertices relative to it
