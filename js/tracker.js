@@ -7,8 +7,8 @@
 // Everything is loaded from our own vendored files (no remote URLs).
 
 import { HandLandmarker } from '../vendor/mediapipe/vision_bundle.mjs';
-import * as M from './measure.js?v=202612081139';
-import { OneEuroFilter, OneEuroVector } from './filters.js?v=202612081139';
+import * as M from './measure.js?v=202612081156';
+import { OneEuroFilter, OneEuroVector } from './filters.js?v=202612081156';
 
 // The WasmFileset is built explicitly (not via FilesetResolver) so the paths are absolute URLs
 // derived from this module's location. CSP notes for the host page: MediaPipe injects the loader
@@ -424,7 +424,10 @@ export async function createTracker(opts = {}) {
     // Sanity clamp against the anthropometric prior (see PRIOR_ACCEPT).
     const strong = meas.ok && meas.debug.valid >= 0.6 * meas.debug.total && meas.debug.spread < 0.04;
     const acc = strong ? PRIOR_ACCEPT_STRONG : PRIOR_ACCEPT;
-    if (meas.ok && ratio > acc[0] && ratio < acc[1]) {
+    // few scan lines found both edges and the width is well under the prior: one "edge" is most likely a skin
+    // crease or the shading where the finger meets the hand (ring base, web between fingers)
+    const weak = meas.ok && meas.debug.valid < 0.5 * meas.debug.total && (ratio < 0.85 || ratio > 1.2);
+    if (meas.ok && !weak && ratio > acc[0] && ratio < acc[1]) {
       widthPx = meas.widthPx;
       widthSource = 'edges';
       // lateral re-centring: project the landmark ring position onto the measured finger midline
@@ -437,6 +440,18 @@ export async function createTracker(opts = {}) {
     } else {
       widthPx = prior.width;
       widthSource = 'ratio';
+      // one side reliable (found on most scan lines): hang the ring centre half a prior width from it
+      const lines = meas.debug?.lines;
+      if (lines && lines.length >= 5 && meas.u) {
+        const pp = [-meas.u[1], meas.u[0]];
+        const off = (q) => (q.x - C.x) * pp[0] + (q.y - C.y) * pp[1];
+        const A = lines.filter((l) => l.a).map((l) => off(l.a)), B = lines.filter((l) => l.b).map((l) => off(l.b));
+        const n = lines.length;
+        let k = null;
+        if (B.length >= 0.7 * n && A.length < 0.5 * n) k = M.median(B) - prior.width / 2;
+        else if (A.length >= 0.7 * n && B.length < 0.5 * n) k = M.median(A) + prior.width / 2;
+        if (k !== null && Math.abs(k) < 0.35 * prior.width) C = { x: C.x + pp[0] * k, y: C.y + pp[1] * k };
+      }
     }
 
     const landmarks = P.map((q) => ({ x: q[0], y: q[1], z: q[2] }));
