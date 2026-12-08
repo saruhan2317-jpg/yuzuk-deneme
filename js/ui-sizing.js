@@ -10,8 +10,8 @@
 //   els: { modal, hud, guide, video, photo, stage }
 // }
 
-import * as Sizing from './sizing.js?v=202612081342';
-import { fmt } from './sizes.js?v=202612081342';
+import * as Sizing from './sizing.js?v=202612081352';
+import { fmt } from './sizes.js?v=202612081352';
 
 const LS_KEY = 'yuzuk-deneme-ref';
 const LS_SIDE = 'yuzuk-deneme-el';   // placement template: 'right' | 'left' hand
@@ -1169,6 +1169,14 @@ export function createSizingFlow(host) {
         p.textContent = `Önceki ölçümünüz (${prev.sizeTR}) ile uyumlu.`;
         cmp.append(p);
       }
+      cmp.hidden = false;
+    }
+    if (Number.isFinite(res.tiltDeg) && res.tiltDeg > 8) {
+      const t = document.createElement('p');
+      t.style.margin = cmp.hidden ? '0' : '8px 0 0';
+      t.textContent = `Telefon zemine göre ${Math.round(res.tiltDeg)}° eğik tutulmuş. Bu eğim sonucu 1–2 numara kaydırabilir: telefonu masaya paralel tutup bir kez daha ölçerseniz sonuç daha güvenilir olur.`;
+      if (cmp.hidden) cmp.innerHTML = '';
+      cmp.append(t);
       cmp.hidden = false;
     }
     show('result');

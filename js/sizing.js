@@ -26,7 +26,7 @@
 //
 // All results are ESTIMATES; the UI must say so and advise confirming with a physical ring sizer.
 
-import { FINGERS } from './measure.js?v=202612081342';
+import { FINGERS } from './measure.js?v=202612081352';
 
 /* ======================================================================================= references
  * Dimensions (verified 2026-12):
@@ -1756,7 +1756,9 @@ export function confidenceFor({ sigmaRel, pxPerMm, tiltDeg, n = 1, refQuality = 
   if (flatNz < 0.8) score -= Math.min(0.25, (0.8 - flatNz) * 1.0);
   if (sigmaRel > 0.02) score -= Math.min(0.5, (sigmaRel - 0.02) * 15);
   if (pxPerMm < 4) score -= Math.min(0.5, (4 - pxPerMm) * 0.18);
-  if (tiltDeg > 12) score -= Math.min(0.4, (tiltDeg - 12) * 0.02);
+  // perspective correction from the card is good but not perfect: on the owner's two photos of the same hand,
+  // 10.8° vs 6.4° camera tilt gave widths 4 % apart (2 sizes). Tilt lowers the confidence from 7° on.
+  if (tiltDeg > 7) score -= Math.min(0.45, (tiltDeg - 7) * 0.05);
   if (n < 5) score -= 0.08;
   score -= (1 - clamp(refQuality, 0, 1)) * 0.4;
   score = clamp(score, 0, 1);
