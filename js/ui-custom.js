@@ -17,7 +17,7 @@ const LS_KEY = 'yuzuk-deneme-ozel';
 const MAX_RINGS = 6;
 const STORE_MAX_PX = 512;
 const STORE_BUDGET = 3_000_000;    // characters of JSON we allow ourselves in localStorage
-const PX_KEYS = ['cx', 'cy', 'rImg', 'bandPx', 'headHalfPx', 'headTopPx', 'headBotPx', 'baseCx', 'baseCy'];
+const PX_KEYS = ['cx', 'cy', 'rImg', 'bandPx', 'headHalfPx', 'headTopPx', 'headBotPx', 'headDropPx', 'baseCx', 'baseCy'];
 
 export const HONEST_NOTE = 'Bu, fotoğraftaki yüzüğün parmağınıza yerleştirilmiş 2B görüntüsüdür; en doğru görünüm fotoğrafın çekildiği açıdandır. Bant genişliği ya da taş çapı girilmedikçe boyut yaklaşıktır.';
 
@@ -619,11 +619,14 @@ export function createCustomFlow(host) {
     if (!cur?.matte) return;
     const cut = CR.makeCutout(cur.src, cur.matte);
     const an = CR.analyzeCutout(cut);
+    // side-on shot: drop the far half (interior) from the picture itself, keeping the head that hangs in front of it
+    const fm = CR.farMask(cut, an);
+    if (fm) for (let i = 0; i < fm.length; i++) if (fm[i]) cut.data[i * 4 + 3] = 0;
     const editing = cur.recId ? records.find((r) => r.id === cur.recId) : null;
     const params = {
       view: an.view, beta: Math.round(an.beta), roll: Math.round(an.roll * 10) / 10, flip: false,
       cx: an.cx, cy: an.cy, baseCx: an.view === 'angled' && an.hole ? an.hole.cx : an.cx, baseCy: an.view === 'angled' && an.hole ? an.hole.cy : an.cy,
-      rImg: an.rImg, bandPx: an.bandPx, headHalfPx: an.headHalfPx, headTopPx: an.headTopPx, headBotPx: an.headBotPx,
+      rImg: an.rImg, bandPx: an.bandPx, headHalfPx: an.headHalfPx, headTopPx: an.headTopPx, headBotPx: an.headBotPx, headDropPx: an.headDropPx || 0,
       prof: !!an.prof, hideFar: !!an.hideFar, size: 1, along: 0, around: 0, trueKind: editing?.params.trueKind || null, trueMm: editing?.params.trueMm || 0, render: 'wrap',
     };
     const meta = { color: CR.ringColorStats(cut), t: Date.now(), auto: { view: an.view, beta: an.beta, roll: an.roll } };

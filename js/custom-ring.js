@@ -994,6 +994,10 @@ export function farMask(cut, an) {
   const W = cut.width, H = cut.height, out = new Uint8Array(W * H);
   const r = an.roll * Math.PI / 180, e1x = Math.cos(r), e1y = Math.sin(r), e2x = Math.sin(r), e2y = -Math.cos(r);
   const be = an.beta * Math.PI / 180, cb = Math.cos(be), sb = Math.sin(be), R = an.rImg;
+  // under the head, keep only sparkly (stone / pavé) pixels: the inner hoop surface behind it is smooth metal
+  const hh = an.headHalfPx || 0, drop = an.headDropPx || 0;
+  const sparkle = hh > 0 && drop > 0 ? sparkleMask(cut, 3, 14) : null;
+  const seeds = [];
   let n = 0;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = y * W + x;
@@ -1001,9 +1005,69 @@ export function farMask(cut, an) {
     const dx = x - an.cx, dy = y - an.cy, a = dx * e1x + dy * e1y, v = dx * e2x + dy * e2y;
     if (Math.abs(a) >= R) continue;
     const lo = cb * Math.sqrt(R * R - a * a) - 0.5 * an.bandPx * sb - 0.1 * an.bandPx;
-    if (v < lo) { out[i] = 1; n++; }
+    if (v >= lo) continue;
+    out[i] = 1; n++;
+    // the head's lower part stays (it is in front of the interior): sparkly pixels in the head zone, kept below
+    // only where they hang from the band (flood fill from the band's lower edge)
+    if (sparkle && sparkle[i] && Math.abs(a) < hh && v > lo - drop * Math.sqrt(1 - (a / hh) * (a / hh))) {
+      out[i] = 2;
+      if (v > lo - 3) seeds.push(i);
+    }
   }
+  while (seeds.length) {
+    const i = seeds.pop();
+    if (out[i] !== 2) continue;
+    out[i] = 0; n--;
+    const x = i % W, y = (i - x) / W;
+    if (x > 0) seeds.push(i - 1); if (x < W - 1) seeds.push(i + 1);
+    if (y > 0) seeds.push(i - W); if (y < H - 1) seeds.push(i + W);
+  }
+  for (let i = 0; i < W * H; i++) if (out[i] === 2) out[i] = 1;
   return n ? out : null;
+}
+
+/**
+ * 1 where the picture is "sparkly" (local luminance spread over a (2r+1)² window above thr, then grown by r and
+ * closed): faceted stones and pavé, as opposed to smooth polished metal.
+ */
+export function sparkleMask(cut, r, thr) {
+  const W = cut.width, H = cut.height, d = cut.data, W1 = W + 1;
+  const S = new Float64Array(W1 * (H + 1)), Q = new Float64Array(W1 * (H + 1));
+  for (let y = 0; y < H; y++) {
+    let rs = 0, rq = 0;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      const L = d[i + 3] < 20 ? 0 : 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      rs += L; rq += L * L;
+      S[(y + 1) * W1 + x + 1] = S[y * W1 + x + 1] + rs; Q[(y + 1) * W1 + x + 1] = Q[y * W1 + x + 1] + rq;
+    }
+  }
+  const box = (A, x0, y0, x1, y1) => A[y1 * W1 + x1] - A[y0 * W1 + x1] - A[y1 * W1 + x0] + A[y0 * W1 + x0];
+  const raw = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (d[(y * W + x) * 4 + 3] < 20) continue;
+    const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r), x1 = Math.min(W, x + r + 1), y1 = Math.min(H, y + r + 1);
+    const n = (x1 - x0) * (y1 - y0), m = box(S, x0, y0, x1, y1) / n, v = box(Q, x0, y0, x1, y1) / n - m * m;
+    if (Math.sqrt(Math.max(0, v)) > thr) raw[y * W + x] = 1;
+  }
+  // close: grow by r, then shrink by r
+  const grow = (m, k) => {
+    const o = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (!m[y * W + x]) continue;
+      for (let yy = Math.max(0, y - k); yy <= Math.min(H - 1, y + k); yy++)
+        for (let xx = Math.max(0, x - k); xx <= Math.min(W - 1, x + k); xx++) o[yy * W + xx] = 1;
+    }
+    return o;
+  };
+  const shrink = (m, k) => {
+    const inv = new Uint8Array(W * H);
+    for (let i = 0; i < W * H; i++) inv[i] = m[i] ? 0 : 1;
+    const g = grow(inv, k);
+    for (let i = 0; i < W * H; i++) g[i] = g[i] ? 0 : 1;
+    return g;
+  };
+  return shrink(grow(raw, r), r);
 }
 
 /** Automatic fit guess. */
@@ -1053,8 +1117,19 @@ export function analyzeCutout(cut) {
   }
   const frame = { view, roll, beta, cx, cy, flip: false, prof: profMode };
   const meas = measureRing(cut, frame, m);
+  // side-on hoop: the head (stone, halo) also hangs below the near band, in front of the hidden interior. The outline
+  // cannot separate it from the inner hoop surface, so assume the head is about as deep below the band's top edge as
+  // it rises above it, limited to the gap down to the far arc.
+  let headDropPx = 0;
+  if (profMode && meas.headHalfPx > 0) {
+    const cbb = Math.cos(beta * Math.PI / 180), sbb = Math.sin(beta * Math.PI / 180);
+    const bandH = meas.bandPx * sbb, nearTop = meas.rImg * cbb + 0.5 * bandH, nearLo = nearTop - bandH;
+    const farHi = -meas.rImg * cbb + 0.5 * bandH;
+    const rise = Math.max(0, meas.headTopPx - nearTop);
+    headDropPx = clamp(0.95 * rise - bandH, 0, 0.85 * Math.max(0, nearLo - farHi));
+  }
   return {
-    ...frame, ...meas, elong, hideFar: profMode,
+    ...frame, ...meas, headDropPx, elong, hideFar: profMode,
     hole: hole ? { cx: hole.cx, cy: hole.cy, major: hole.major, minor: hole.minor, angle: hole.angle * 180 / Math.PI } : null,
     fg: { cx: fg.cx, cy: fg.cy, major: fg.major, minor: fg.minor, angle: fg.angle * 180 / Math.PI, area: fg.area },
   };

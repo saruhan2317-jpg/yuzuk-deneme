@@ -16,6 +16,7 @@ const SKIN_REFLECTION = 0.5;    // how strongly polished metal mirrors the finge
 // towards the viewer. Texture coordinates come from a virtual "photo camera" (elevation beta above the ring plane),
 // so a top view (beta 90°) and a 3/4 product shot (beta ~20–45°) are both re-projected consistently.
 const CUSTOM_BAND_LIFT = 0.8;   // band surface radius = finger radius × fit + this (mm)
+const CUSTOM_TILT = 0.26;
 const CUSTOM_HEAD_FACE = 0.85;  // how far the head card turns towards the viewer (0 = fixed at the photo angle)
 const CUSTOM_NT = 112, CUSTOM_NY = 4;
 const smoothstep = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
@@ -97,7 +98,7 @@ export function createTryOnScene(canvas) {
   const customFrag = /* glsl */`
     uniform sampler2D map; uniform mat3 uImg2Uv; uniform vec3 uGain; uniform float uPart;
     uniform float uAi; uniform float uCb; uniform float uSb; uniform float uHalfW; uniform float uFeather;
-    uniform float uHeadBelow; uniform float uHX; uniform float uBelow; uniform float uHide; uniform float uCoreF;
+    uniform float uHeadBelow; uniform float uHX; uniform float uBelow; uniform float uHide; uniform float uCoreF; uniform float uDrop;
     varying vec2 vImg; varying float vEdge;
     void main() {
       vec2 uv = (uImg2Uv * vec3(vImg, 1.0)).xy;
@@ -115,6 +116,9 @@ export function createTryOnScene(canvas) {
         // draws the strip there), so the planar card and the curved band never show the strip twice
         float core = uCoreF * uHX;
         cutLow = mix(cutLow, hi + 0.6 * uHalfW * uSb, uHide * smoothstep(core + 2.0 * uFeather + 0.3, core + 4.0 * uFeather + 0.3, abs(vImg.x)));
+        // the head's lower part hangs below the band in front of the (hidden) interior: keep it, shaped like the head
+        float hq = abs(vImg.x) / max(uHX, 1e-3);
+        cutLow = min(cutLow, lo - uDrop * sqrt(max(1.0 - hq * hq, 0.0)));
         float w = smoothstep(cutLow - uFeather, cutLow + uFeather, vImg.y);
         w = max(w, uHeadBelow * (1.0 - smoothstep(lo - uFeather, lo + uFeather, vImg.y)));
         w *= 1.0 - smoothstep(uHX, uHX + 2.0 * uFeather + 0.4, abs(vImg.x));
@@ -131,7 +135,7 @@ export function createTryOnScene(canvas) {
     }`;
   const customUniforms = () => ({
     map: { value: null }, uImg2Uv: { value: new THREE.Matrix3() }, uGain: { value: new THREE.Vector3(1, 1, 1) }, uPart: { value: 0 },
-    uAi: { value: 10 }, uCb: { value: 0 }, uSb: { value: 1 }, uHalfW: { value: 1 }, uFeather: { value: 0.3 }, uHeadBelow: { value: 0 }, uHX: { value: 0 }, uBelow: { value: 2 }, uHide: { value: 0 }, uCoreF: { value: 0.85 },
+    uAi: { value: 10 }, uCb: { value: 0 }, uSb: { value: 1 }, uHalfW: { value: 1 }, uFeather: { value: 0.3 }, uHeadBelow: { value: 0 }, uHX: { value: 0 }, uBelow: { value: 2 }, uHide: { value: 0 }, uCoreF: { value: 0.85 }, uDrop: { value: 0 },
   });
   const mkCustomMat = (part) => {
     const m = new THREE.ShaderMaterial({
@@ -206,7 +210,7 @@ export function createTryOnScene(canvas) {
     else if (p.trueKind === 'stone' && p.trueMm > 0 && p.headHalfPx > 1) mmPerPx = p.trueMm / (2 * p.headHalfPx);
     else mmPerPx = (R * (p.size > 0 ? p.size : 1)) / rImg;
     const Ai = rImg * mmPerPx, w = Math.min(bandPx * mmPerPx, 14), hX = (p.headHalfPx || 0) * mmPerPx;
-    const headTop = (p.headTopPx || 0) * mmPerPx, headBot = (p.headBotPx || 0) * mmPerPx;
+    const headTop = (p.headTopPx || 0) * mmPerPx, headBot = (p.headBotPx || 0) * mmPerPx, headDrop = (p.headDropPx || 0) * mmPerPx;
     // picture (a, v) [mm] -> texture uv
     const r = (p.roll || 0) * Math.PI / 180, s = p.flip ? -1 : 1;
     const e1x = Math.cos(r), e1y = Math.sin(r), e2x = Math.sin(r), e2y = -Math.cos(r);
@@ -220,6 +224,7 @@ export function createTryOnScene(canvas) {
       // far half / interior hidden (hoop seen side-on): the card stops just under the near arc
       const hide = !!p.hideFar && !top && !flat;
       u.uBelow.value = hide ? 0.15 : 2; u.uHide.value = hide ? 1 : 0; u.uCoreF.value = hide ? 0.5 : 0.85;
+      u.uDrop.value = hide ? headDrop : 0;
     }
     custom.cardMat.uniforms.uPart.value = flat ? 2 : 1;
     // band: across-finger picture coordinate a wraps onto the cylinder; the head keeps its true width, the rest of the
@@ -267,7 +272,7 @@ export function createTryOnScene(canvas) {
       const hx2 = Math.min(Ai, hX * 1.3 + 0.6);
       x0 = -hx2; x1 = hx2;
       v1 = Math.max(headTop, Ai * cb + w * sb) + 0.8;
-      v0 = top ? -(Math.max(headBot, w / 2) + 0.8) : Ai * cb - (w / 2) * sb - (p.hideFar ? 0.15 : 2) * w * sb - 2 * feather - 0.3;
+      v0 = top ? -(Math.max(headBot, w / 2) + 0.8) : Ai * cb - (w / 2) * sb - (p.hideFar ? Math.max(0.15 * w * sb, headDrop) : 2 * w * sb) - 2 * feather - 0.3;
     }
     const base = Ai * cb, tP = (w / 2) * sb;
     // pivot (band top under the head) in ring space; card vertices relative to it
@@ -288,7 +293,9 @@ export function createTryOnScene(canvas) {
     custom.bandGeo.computeBoundingSphere();
     custom.faceOn = !flat;
     custom.phi0 = Math.atan2(sb, -cb);     // card normal (0, -cosβ, sinβ) angle in the ring's YZ plane
-    custom.group.rotation.set(0, (p.around || 0) * Math.PI / 180, 0);
+    // a little tilt (finger tip slightly away from the camera, as in most hand photos) so the band reads as an arc
+    // around the finger instead of a straight bar
+    custom.group.rotation.set(flat ? 0 : -CUSTOM_TILT, (p.around || 0) * Math.PI / 180, 0);
     custom.group.position.set(0, p.along || 0, 0);
     custom.info = { mmPerPx, bandMm: w, headMm: 2 * hX, trueScale: !!(p.trueKind && p.trueMm > 0), R };
     return Math.max(w, 0.8);
@@ -387,7 +394,9 @@ export function createTryOnScene(canvas) {
       setSkinReflection(vA.x, vA.y, vA.z, SKIN_REFLECTION);
       if (spec.custom && custom.group.visible) {
         // camera direction (world +Z) in the custom group's frame: root basis rows, then undo the group's turn about Y
-        const dx = vX.z, dy = vA.z, dz = vN.z, ph = custom.group.rotation.y;
+        const ph = custom.group.rotation.y, tx = custom.group.rotation.x;
+        const dx = vX.z, dy0 = vA.z, dz0 = vN.z;
+        const dy = dy0 * Math.cos(tx) + dz0 * Math.sin(tx), dz = -dy0 * Math.sin(tx) + dz0 * Math.cos(tx);
         const lz = dx * Math.sin(ph) + dz * Math.cos(ph);
         let d = Math.atan2(lz, dy) - custom.phi0;
         d = Math.atan2(Math.sin(d), Math.cos(d));
