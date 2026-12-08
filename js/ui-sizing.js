@@ -10,8 +10,8 @@
 //   els: { modal, hud, guide, video, photo, stage }
 // }
 
-import * as Sizing from './sizing.js?v=202612081328';
-import { fmt } from './sizes.js?v=202612081328';
+import * as Sizing from './sizing.js?v=202612081342';
+import { fmt } from './sizes.js?v=202612081342';
 
 const LS_KEY = 'yuzuk-deneme-ref';
 const LS_SIDE = 'yuzuk-deneme-el';   // placement template: 'right' | 'left' hand

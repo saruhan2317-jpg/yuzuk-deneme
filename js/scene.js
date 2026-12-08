@@ -3,7 +3,7 @@
 // (+x right, +y up, +z toward camera) by flipping y and z: three = (x, -y, -z). Two flips = a proper rotation,
 // so handedness is preserved.
 import * as THREE from 'three';
-import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js?v=202612081328';
+import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js?v=202612081342';
 
 const FIT_BASE = 1.02;          // ring inner diameter = finger width × 1.02 × fitEase (a ring is a hair bigger than the finger)
 const OCCLUDER_SCALE = 0.975;   // occluder radius relative to finger radius (keeps it safely inside the ring)
@@ -126,6 +126,11 @@ export function createTryOnScene(canvas) {
         w = max(w, uHeadBelow * (1.0 - smoothstep(lo - uFeather, lo + uFeather, vImg.y)));
         w *= 1.0 - smoothstep(uHX, uHX + 2.0 * uFeather + 0.4, abs(vImg.x));
         a *= w;
+      }
+      if (uPart < 0.5) {
+        // wrapped band: solid metal. Cut-outs often lose bits of a thin band (white metal on a white background);
+        // the colour under those texels is filled from the neighbours, so showing them closes the gaps
+        a = max(a, 0.97 * vEdge * inb);
       }
       if (uPart < 0.5 && uHX > 0.25) {
         // wrapped band: under the head the card draws the picture's band itself
