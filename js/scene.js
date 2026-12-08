@@ -108,10 +108,17 @@ export function createTryOnScene(canvas) {
         // head card: only the picture outside the band strip (the band is drawn by the wrapped cylinder)
         float mid = uCb * sqrt(max(uAi * uAi - vImg.x * vImg.x, 0.0));
         float hi = mid + uHalfW * uSb, lo = mid - uHalfW * uSb;
-        float w = smoothstep(hi - uFeather, hi + uFeather, vImg.y);
+        // keep the picture's own band rows under the head (down to one band width below the strip), so there is never
+        // a see-through seam between the head and the wrapped band
+        float cutLow = lo - 2.0 * uHalfW * uSb;
+        float w = smoothstep(cutLow - uFeather, cutLow + uFeather, vImg.y);
         w = max(w, uHeadBelow * (1.0 - smoothstep(lo - uFeather, lo + uFeather, vImg.y)));
         w *= 1.0 - smoothstep(uHX, uHX + 2.0 * uFeather + 0.4, abs(vImg.x));
         a *= w;
+      }
+      if (uPart < 0.5 && uHX > 0.25) {
+        // wrapped band: under the head the card draws the picture's band itself
+        a *= smoothstep(uHX * 0.85, uHX * 0.85 + 2.0 * uFeather + 0.3, abs(vImg.x));
       }
       if (a < 0.004) discard;
       gl_FragColor = vec4(c.rgb * uGain, a);
@@ -144,10 +151,11 @@ export function createTryOnScene(canvas) {
     }
     bandGeo.setIndex(idx);
     const cardGeo = new THREE.BufferGeometry();
-    cardGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(4 * 3), 3));
-    cardGeo.setAttribute('aImg', new THREE.BufferAttribute(new Float32Array(4 * 2), 2));
-    cardGeo.setAttribute('aEdge', new THREE.BufferAttribute(new Float32Array([1, 1, 1, 1]), 1));
-    cardGeo.setIndex([0, 1, 2, 2, 1, 3]);
+    cardGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * 3), 3));
+    cardGeo.setAttribute('aImg', new THREE.BufferAttribute(new Float32Array(6 * 2), 2));
+    cardGeo.setAttribute('aEdge', new THREE.BufferAttribute(new Float32Array([1, 1, 1, 1, 1, 1]), 1));
+    // rows: 0-1 lowest (band strip under the head), 2-3 band top (pivot), 4-5 top of the head
+    cardGeo.setIndex([0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
     const bandMat = mkCustomMat(0), cardMat = mkCustomMat(1);
     const band = new THREE.Mesh(bandGeo, bandMat); band.renderOrder = 2; band.frustumCulled = false; band.name = 'custom-band';
     const pivot = new THREE.Group();
@@ -252,16 +260,19 @@ export function createTryOnScene(canvas) {
       const hx2 = Math.min(Ai, hX * 1.3 + 0.6);
       x0 = -hx2; x1 = hx2;
       v1 = Math.max(headTop, Ai * cb + w * sb) + 0.8;
-      v0 = top ? -(Math.max(headBot, w / 2) + 0.8) : Ai * cb + (w / 2) * sb - 2 * feather - 0.3;
+      v0 = top ? -(Math.max(headBot, w / 2) + 0.8) : Ai * cb - (w / 2) * sb - 2 * w * sb - 2 * feather - 0.3;
     }
     const base = Ai * cb, tP = (w / 2) * sb;
     // pivot (band top under the head) in ring space; card vertices relative to it
     custom.pivot.position.set(0, tP * sb, R + lift + tP * cb);
     const cp = custom.cardGeo.attributes.position.array, ci = custom.cardGeo.attributes.aImg.array;
-    const corners = [[x0, v0], [x1, v0], [x0, v1], [x1, v1]];
+    const vMid = Math.min(Math.max(base + tP, v0), v1);
+    const corners = [[x0, v0], [x1, v0], [x0, vMid], [x1, vMid], [x0, v1], [x1, v1]];
     corners.forEach(([X, v], k) => {
       const t = v - base - tP;
-      cp[k * 3] = X; cp[k * 3 + 1] = t * sb; cp[k * 3 + 2] = t * cb;
+      // above the band top the card leans with the photo's view angle; below it, it lies along the finger (no dip into
+      // the finger, where the occluder would hide it)
+      cp[k * 3] = X; cp[k * 3 + 1] = t * sb; cp[k * 3 + 2] = Math.max(t, 0) * cb;
       ci[k * 2] = X; ci[k * 2 + 1] = v;
     });
     custom.cardGeo.attributes.position.needsUpdate = true;
