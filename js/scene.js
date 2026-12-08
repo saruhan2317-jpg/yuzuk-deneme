@@ -3,7 +3,7 @@
 // (+x right, +y up, +z toward camera) by flipping y and z: three = (x, -y, -z). Two flips = a proper rotation,
 // so handedness is preserved.
 import * as THREE from 'three';
-import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js?v=202612081300';
+import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js?v=202612081309';
 
 const FIT_BASE = 1.02;          // ring inner diameter = finger width × 1.02 × fitEase (a ring is a hair bigger than the finger)
 const OCCLUDER_SCALE = 0.975;   // occluder radius relative to finger radius (keeps it safely inside the ring)
@@ -17,6 +17,7 @@ const SKIN_REFLECTION = 0.5;    // how strongly polished metal mirrors the finge
 // so a top view (beta 90°) and a 3/4 product shot (beta ~20–45°) are both re-projected consistently.
 const CUSTOM_BAND_LIFT = 0.8;   // band surface radius = finger radius × fit + this (mm)
 const CUSTOM_TILT = 0;          // extra tilt of photo rings (the whole scene now gets VIEW_TILT)
+const VIEW_TILT_KEEP = 0.08;   // measured tilt towards the camera above this is used as is
 const VIEW_TILT = 0.24;         // sin of the minimum finger tilt (tip away from the camera) used for drawing
 const CUSTOM_HEAD_FACE = 0.85;  // how far the head card turns towards the viewer (0 = fixed at the photo angle)
 const CUSTOM_NT = 112, CUSTOM_NY = 4;
@@ -380,7 +381,11 @@ export function createTryOnScene(canvas) {
       // see the finger tip slightly away from the camera, so the band reads as an arc. Smoothly add that tilt when
       // the measured one is small (monotonic in the measured z, so live tracking never jumps).
       {
-        const z = vA.z, zt = z - VIEW_TILT * Math.exp(-(z / VIEW_TILT) * (z / VIEW_TILT));
+        // tip away (z <= 0): at least VIEW_TILT; tip clearly towards the camera (z >= VIEW_TILT_KEEP, e.g. a hand
+        // held up to a front camera) is kept as measured, so the ring is never seen from the wrong side; linear
+        // (continuous, monotonic) in between
+        const z = vA.z, s0 = VIEW_TILT;
+        const zt = z <= 0 ? -Math.sqrt(z * z + s0 * s0) : z >= VIEW_TILT_KEEP ? z : -s0 + z * (VIEW_TILT_KEEP + s0) / VIEW_TILT_KEEP;
         const xy = Math.hypot(vA.x, vA.y);
         if (xy > 1e-6) {
           const k = Math.sqrt(Math.max(0, 1 - zt * zt)) / xy;

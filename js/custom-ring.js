@@ -1120,8 +1120,11 @@ export function analyzeCutout(cut) {
   // side-on hoop: the head (stone, halo) also hangs below the near band, in front of the hidden interior. The outline
   // cannot separate it from the inner hoop surface, so assume the head is about as deep below the band's top edge as
   // it rises above it, limited to the gap down to the far arc.
+  // any angled shot: on the finger only the head's arc is shown (the wrapped band replaces the rest), so the
+  // other arc, the inner surface (engravings) and left-over bits below the band are hidden as well
+  const hideFar = view === 'angled';
   let headDropPx = 0;
-  if (profMode && meas.headHalfPx > 0) {
+  if (hideFar && meas.headHalfPx > 0) {
     const cbb = Math.cos(beta * Math.PI / 180), sbb = Math.sin(beta * Math.PI / 180);
     const bandH = meas.bandPx * sbb, nearTop = meas.rImg * cbb + 0.5 * bandH, nearLo = nearTop - bandH;
     const farHi = -meas.rImg * cbb + 0.5 * bandH;
@@ -1131,7 +1134,7 @@ export function analyzeCutout(cut) {
     headDropPx = clamp(Math.max(0.95 * rise - bandH, 0.6 * meas.headHalfPx), 0, 0.85 * Math.max(0, nearLo - farHi));
   }
   return {
-    ...frame, ...meas, headDropPx, elong, hideFar: profMode,
+    ...frame, ...meas, headDropPx, elong, hideFar,
     hole: hole ? { cx: hole.cx, cy: hole.cy, major: hole.major, minor: hole.minor, angle: hole.angle * 180 / Math.PI } : null,
     fg: { cx: fg.cx, cy: fg.cy, major: fg.major, minor: fg.minor, angle: fg.angle * 180 / Math.PI, area: fg.area },
   };
