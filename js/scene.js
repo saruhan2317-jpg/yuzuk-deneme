@@ -3,7 +3,7 @@
 // (+x right, +y up, +z toward camera) by flipping y and z: three = (x, -y, -z). Two flips = a proper rotation,
 // so handedness is preserved.
 import * as THREE from 'three';
-import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js?v=202612081309';
+import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js?v=202612081328';
 
 const FIT_BASE = 1.02;          // ring inner diameter = finger width × 1.02 × fitEase (a ring is a hair bigger than the finger)
 const OCCLUDER_SCALE = 0.975;   // occluder radius relative to finger radius (keeps it safely inside the ring)
@@ -17,6 +17,7 @@ const SKIN_REFLECTION = 0.5;    // how strongly polished metal mirrors the finge
 // so a top view (beta 90°) and a 3/4 product shot (beta ~20–45°) are both re-projected consistently.
 const CUSTOM_BAND_LIFT = 0.8;   // band surface radius = finger radius × fit + this (mm)
 const CUSTOM_TILT = 0;          // extra tilt of photo rings (the whole scene now gets VIEW_TILT)
+const CUSTOM_BAND_MIN = 1.9;    // mm, minimum drawn band width of a photo ring
 const VIEW_TILT_KEEP = 0.08;   // measured tilt towards the camera above this is used as is
 const VIEW_TILT = 0.24;         // sin of the minimum finger tilt (tip away from the camera) used for drawing
 const CUSTOM_HEAD_FACE = 0.85;  // how far the head card turns towards the viewer (0 = fixed at the photo angle)
@@ -239,7 +240,10 @@ export function createTryOnScene(canvas) {
       return Math.sign(X) * (hh + (ax - hh) * (Ai - hh) / (R - hh));
     };
     const pos = custom.bandGeo.attributes.position.array, aImg = custom.bandGeo.attributes.aImg.array, aEdge = custom.bandGeo.attributes.aEdge.array;
-    const yh = w / 2 + 0.06;
+    // drawn band width along the finger: photos of thin bands (and cut-outs that lost part of the band) measure
+    // too thin; real bands are rarely under ~1.8 mm. The picture's strip (w) is stretched over the drawn width.
+    const wDraw = Math.min(14, Math.max(w, CUSTOM_BAND_MIN) * (p.bandScale > 0 ? p.bandScale : 1));
+    const yh = wDraw / 2 + 0.06, ys = w / wDraw;
     // the picture only shows the front of the band: towards the finger edges (and all around the back, visible when
     // the palm faces the camera) the band continues with the picture's band texture sampled near its ends
     const aSide = 0.8 * Ai;
@@ -255,7 +259,7 @@ export function createTryOnScene(canvas) {
       for (let j = 0; j <= CUSTOM_NY; j++, k++) {
         const Y = -yh + (j / CUSTOM_NY) * 2 * yh;
         pos[k * 3] = X; pos[k * 3 + 1] = Y; pos[k * 3 + 2] = Z;
-        aImg[k * 2] = a; aImg[k * 2 + 1] = va + Y * sb;
+        aImg[k * 2] = a; aImg[k * 2 + 1] = va + Y * ys * sb;
         aEdge[k] = edge;
       }
     }
@@ -299,8 +303,8 @@ export function createTryOnScene(canvas) {
     // around the finger instead of a straight bar
     custom.group.rotation.set(flat ? 0 : -CUSTOM_TILT, (p.around || 0) * Math.PI / 180, 0);
     custom.group.position.set(0, p.along || 0, 0);
-    custom.info = { mmPerPx, bandMm: w, headMm: 2 * hX, trueScale: !!(p.trueKind && p.trueMm > 0), R };
-    return Math.max(w, 0.8);
+    custom.info = { mmPerPx, bandMm: wDraw, headMm: 2 * hX, trueScale: !!(p.trueKind && p.trueMm > 0), R };
+    return Math.max(wDraw, 0.8);
   }
 
   let spec = null, specKey = '', builtKey = '', ring = null;

@@ -11,7 +11,7 @@
 //   openCamera(), loadPhoto(file), revealStage(), hasHand() -> bool,
 //   catalog() -> { RINGS, METALS }, selectCatalog(id), thumbFor(id) -> dataURL|''  (suggestions)
 // }
-import * as CR from './custom-ring.js?v=202612081309';
+import * as CR from './custom-ring.js?v=202612081328';
 
 const LS_KEY = 'yuzuk-deneme-ozel';
 const MAX_RINGS = 6;
@@ -360,6 +360,7 @@ export function createCustomFlow(host) {
         <button type="button" class="icon-btn" data-cu="rot-r" aria-label="90° sağa döndür">${ICON_ROT_R}</button>
       </div></div>
     <label class="cu-field" data-cu="beta-field"><span>Bakış açısı</span><output data-cu="beta-out"></output><input type="range" min="10" max="85" value="35" data-cu="beta"></label>
+    <label class="cu-field"><span>Bant kalınlığı</span><output data-cu="band-out"></output><input type="range" min="60" max="250" value="100" data-cu="band" aria-label="Bant kalınlığı"></label>
     <label class="cu-field"><span>Parmak boyunca</span><output data-cu="along-out"></output><input type="range" min="-80" max="80" value="0" data-cu="along"></label>
     <label class="cu-field"><span>Yana</span><output data-cu="around-out"></output><input type="range" min="-45" max="45" value="0" data-cu="around"></label>
     <div class="cu-chips">
@@ -743,6 +744,8 @@ export function createCustomFlow(host) {
     S('size').value = String(Math.round((p.size || 1) * 100));
     S('size-out').textContent = `%${Math.round((p.size || 1) * 100)}`;
     S('size').disabled = !!(p.trueKind && p.trueMm > 0);
+    S('band').value = String(Math.round((p.bandScale || 1) * 100));
+    S('band-out').textContent = `%${Math.round((p.bandScale || 1) * 100)}`;
     const rot = Math.round(((p.roll + 540) % 360) - 180);
     S('rot').value = String(rot);
     S('rot-out').textContent = `${rot}°`;
@@ -811,6 +814,7 @@ export function createCustomFlow(host) {
     }, true));
   }
   S('size').addEventListener('input', () => update((p) => { p.size = Number(S('size').value) / 100; }));
+  S('band').addEventListener('input', () => update((p) => { p.bandScale = Number(S('band').value) / 100; }));
   S('rot').addEventListener('input', () => update((p) => { p.roll = Number(S('rot').value); }, true));
   S('rot-l').addEventListener('click', () => update((p) => { p.roll = ((p.roll - 90 + 540) % 360) - 180; }, true));
   S('rot-r').addEventListener('click', () => update((p) => { p.roll = ((p.roll + 90 + 540) % 360) - 180; }, true));
