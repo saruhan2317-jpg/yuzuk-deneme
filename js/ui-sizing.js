@@ -10,8 +10,8 @@
 //   els: { modal, hud, guide, video, photo, stage }
 // }
 
-import * as Sizing from './sizing.js?v=202612081156';
-import { fmt } from './sizes.js?v=202612081156';
+import * as Sizing from './sizing.js?v=202612081300';
+import { fmt } from './sizes.js?v=202612081300';
 
 const LS_KEY = 'yuzuk-deneme-ref';
 const LS_SIDE = 'yuzuk-deneme-el';   // placement template: 'right' | 'left' hand
@@ -264,8 +264,8 @@ export function createSizingFlow(host) {
     exampleBox.querySelector('.sz-i-ex-pic').innerHTML = exampleSVG();
     const ref = Sizing.REFERENCES[refId];
     exampleBox.querySelector('.sz-i-ex-note').textContent = ref.kind === 'card'
-      ? 'Elinizi el şablonuna, kartı çerçevesine koyun. Telefonu şablon elinize oturana kadar yaklaştırıp uzaklaştırın.'
-      : `Elinizi el şablonuna, ${ref.label} parasını çemberine koyun. Telefonu şablon elinize oturana kadar yaklaştırıp uzaklaştırın.`;
+      ? 'Elinizi düz bir zemine koyun, kartı yanına bırakın. Ekrandaki el şablonu elinizi kendiliğinden bulur; sadece eliniz ve kart görünsün.'
+      : `Elinizi düz bir zemine koyun, ${ref.label} parasını yanına bırakın. Ekrandaki el şablonu elinizi kendiliğinden bulur; sadece eliniz ve para görünsün.`;
   }
   function setSide(side, save = true) {
     if (side !== 'left' && side !== 'right') return;
@@ -290,7 +290,7 @@ export function createSizingFlow(host) {
     // the instruction list follows the template
     const lis = modal.querySelectorAll('.sz-step[data-step="guide"] .sz-steps li');
     if (lis[0]) lis[0].textContent = 'Elinizi aydınlık, açık renkli düz bir zemine (örneğin beyaz kâğıt) koyun; parmaklarınızı hafifçe açın.';
-    if (lis[2]) lis[2].textContent = 'Telefonu tam üstten tutun; ekrandaki el şablonu elinize oturunca sabit tutun (yaklaşık 25–35 cm).';
+    if (lis[2]) lis[2].textContent = 'Telefonu tam üstten tutun ve birkaç saniye sabit bekleyin; şablon elinizin üstüne kendisi oturur (yaklaşık 25–35 cm).';
   }
   // HUD: hand-side switch next to the chips
   {
@@ -569,9 +569,16 @@ export function createSizingFlow(host) {
     const s = cssScale();
     const fit = o?.fit || null;
     const L = showTemplate ? layoutNow() : null;
-    if (L) ctx.drawImage(templateLayer(L, tplStates(fit), s), 0, 0);
+    const fx = L && fit?.follow && o?.an?.landmarks ? fit.follow : null;
+    if (fx) {
+      // template follows the hand: drawn through the hand's similarity transform (no cache: it moves every frame)
+      ctx.save();
+      ctx.transform(fx.a, fx.b, fx.c, fx.d, fx.e, fx.f);
+      drawTemplate(ctx, L, tplStates(fit), s / Math.max(0.2, fx.scale));
+      ctx.restore();
+    } else if (L) ctx.drawImage(templateLayer(L, tplStates(fit), s), 0, 0);
     if (o) drawAnalysis(ctx, o.an, o.ds || 1, s, fit);
-    if (L && fit && o?.an?.landmarks) {
+    if (L && fit && !fx && o?.an?.landmarks) {
       // hand far from its place: arrow from the palm centre to the template's palm centre
       const h = fit.hand;
       if ((h.state === 'off' || h.state === 'near') && h.offN > Sizing.FIT_TOL.hand.off * 0.8) arrow(ctx, palmCentre(o.an.landmarks), palmCentre(L.lm), s);
@@ -660,9 +667,9 @@ export function createSizingFlow(host) {
   const isCard = () => Sizing.REFERENCES[refId].kind === 'card';
   const refName = () => (isCard() ? 'kart' : `${Sizing.REFERENCES[refId].label} parası`);
   const refHint = () => (isCard() ? 'Kart aranıyor: kartın tamamı görünsün, elinizden ayrı dursun' : 'Para aranıyor: paranın tamamı görünsün, elinizden ayrı dursun');
-  const placeHint = () => (isCard() ? 'Elinizi şablonun içine, kartı çerçeveye koyun' : `Elinizi şablonun içine, ${Sizing.REFERENCES[refId].label} parasını çembere koyun`);
-  const refFoundHint = () => (isCard() ? 'Kart bulundu. Şimdi elinizi şablonun içine yerleştirin' : 'Para bulundu. Şimdi elinizi şablonun içine yerleştirin');
-  const refPlaceHint = () => (isCard() ? 'Kartı çerçeveye koyun' : `${Sizing.REFERENCES[refId].short} parasını çembere koyun`);
+  const placeHint = () => (isCard() ? 'Elinizi ve kartı görüntüye alın' : `Elinizi ve ${Sizing.REFERENCES[refId].label} parasını görüntüye alın`);
+  const refFoundHint = () => (isCard() ? 'Kart bulundu. Şimdi elinizi kartın yanına koyun' : 'Para bulundu. Şimdi elinizi paranın yanına koyun');
+  const refPlaceHint = () => (isCard() ? 'Kartı elinizin yanına, tamamı görünecek şekilde koyun' : `${Sizing.REFERENCES[refId].short} parasını elinizin yanına koyun`);
   /**
    * ONE short instruction from the template fit, in priority order: hand into the template, distance, phone
    * level, reference into its slot. null = nothing to say about the placement.
@@ -671,7 +678,8 @@ export function createSizingFlow(host) {
     const f = st.fit;
     if (!f || !st.hand) return null;
     const T = Sizing.FIT_TOL, h = f.hand;
-    if (h.state !== 'none' && h.state !== 'ok') {
+    if (h.follow && h.state !== 'ok') return h.scale < Sizing.FOLLOW_SCALE.ok[0] ? 'Telefonu biraz yaklaştırın' : 'Telefonu biraz uzaklaştırın';
+    if (!h.follow && h.state !== 'none' && h.state !== 'ok') {
       if (h.offN > T.hand.nearOff) return 'Elinizi şablonun içine yerleştirin';
       if (h.scale < T.hand.scale[0]) return 'Biraz yaklaşın';
       if (h.scale > T.hand.scale[1]) return 'Biraz uzaklaşın';
@@ -1149,7 +1157,7 @@ export function createSizingFlow(host) {
       const p = document.createElement('p');
       p.style.margin = '0';
       if (d > 1 && c) {
-        p.textContent = `Önceki ölçüm ${prev.sizeTR}, bu ölçüm ${res.sizeTR} numara: iki ölçüm 1 numaradan fazla farklı. Elinizi ve referansı şablona tam yerleştirip bir kez daha ölçebilir ya da iki ölçümün ortalamasını kullanabilirsiniz.`;
+        p.textContent = `Önceki ölçüm ${prev.sizeTR}, bu ölçüm ${res.sizeTR} numara: iki ölçüm 1 numaradan fazla farklı. Telefonu sabit tutup bir kez daha ölçebilir ya da iki ölçümün ortalamasını kullanabilirsiniz.`;
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'btn lg';

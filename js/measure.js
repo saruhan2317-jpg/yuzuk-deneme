@@ -360,6 +360,10 @@ export function measureStrip(img, { cx, priorW, rows = null, rowPitch = 1 }) {
     }
   }
   const ref = [median(ys), median(cbs), median(crs)];
+  // skin hue strength (Cr - Cb): stays about the same on the finger's shaded side (darker but more saturated),
+  // while white / grey backgrounds and the hand's grey cast shadow are clearly lower
+  const refHue = ref[2] - ref[1];
+  const hueN = new Float32Array(W);
 
   const prof = new Float32Array(W);
   const sm = new Float32Array(W);
@@ -390,8 +394,17 @@ export function measureStrip(img, { cx, priorW, rows = null, rowPitch = 1 }) {
     const dIn = median(inner);
     const noise = mad(inner, dIn) * 1.4826 + 1.5;
 
-    const L = findEdge(sm, ch, sig, c0, -1, kMin, kMax, outWin, dIn, noise, W);
-    const R = findEdge(sm, ch, sig, c0, +1, kMin, kMax, outWin, dIn, noise, W);
+    let L = findEdge(sm, ch, sig, c0, -1, kMin, kMax, outWin, dIn, noise, W);
+    let R = findEdge(sm, ch, sig, c0, +1, kMin, kMax, outWin, dIn, noise, W);
+    // neutral (white / grey) background: the finger's shaded side keeps the skin's hue while the background and
+    // its cast shadow are grey. The colour step there is weak in luma, so the gradient edge often lands on the
+    // lit -> shaded transition INSIDE the finger. Find the hue edge and use it when it lies further out.
+    if (refHue > 12) {
+      for (let x = 0; x < W; x++) hueN[x] = (ch[2][x] - ch[1][x]) / WC;
+      const hl = hueEdge(hueN, c0, -1, kMin, kMax, outWin, refHue, W), hr = hueEdge(hueN, c0, +1, kMin, kMax, outWin, refHue, W);
+      if (hl !== null && (!L.ok || hl < L.pos - 1)) L = { ok: true, pos: hl, contrast: Math.max(L.contrast || 0, 15), grad: L.grad, hue: true };
+      if (hr !== null && (!R.ok || hr > R.pos + 1)) R = { ok: true, pos: hr, contrast: Math.max(R.contrast || 0, 15), grad: R.grad, hue: true };
+    }
     const line = { row: r, left: L, right: R, ok: false, width: NaN, mid: NaN };
     if (L.ok && R.ok) {
       line.width = R.pos - L.pos;
@@ -431,6 +444,35 @@ export function measureStrip(img, { cx, priorW, rows = null, rowPitch = 1 }) {
   res.contrast = median(kept.map((l) => Math.min(l.left.contrast, l.right.contrast)));
   res.ok = res.spread < 0.1;
   return res;
+}
+
+/**
+ * Hue edge (see measureStrip): first position outward from c0 (offsets kMin..kMax) where the skin hue (Cr - Cb)
+ * falls below 0.75 × the finger's, with a less saturated background (below 0.65 × the finger's hue)
+ * over the next outWin pixels. Sub-pixel by linear interpolation. Null when none (warm background, another
+ * finger, hand out of the strip).
+ */
+export function hueEdge(h, c0, dir, kMin, kMax, outWin, refHue, W) {
+  const thr = 0.75 * refHue, bg = 0.65 * refHue;
+  // start from skin: the hue must be skin-like all the way out to kMin (allowing a little noise)
+  for (let k = Math.max(1, Math.floor(kMin * 0.6)); k <= kMax; k++) {
+    const x = c0 + dir * k;
+    if (x - dir < 0 || x - dir >= W || x < 0 || x >= W) return null;
+    if (h[x] >= thr) continue;
+    if (k < kMin) return null;
+    // neutral background beyond
+    let n = 0, nb = 0;
+    for (let j = 1; j <= outWin; j++) {
+      const y = x + dir * j;
+      if (y < 0 || y >= W) break;
+      n++; if (h[y] < bg) nb++;
+    }
+    if (n < 3 || nb < 0.8 * n) return null;
+    const a = h[x - dir], b = h[x];
+    const f = a - b > 1e-6 ? (a - thr) / (a - b) : 0.5;
+    return x - dir + dir * f;
+  }
+  return null;
 }
 
 /**

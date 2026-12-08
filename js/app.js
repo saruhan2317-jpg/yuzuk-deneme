@@ -6,12 +6,12 @@
 import {
   SIZE_TABLE, SIZE_MIN, SIZE_MAX, DEFAULT_DIAMETER_MM,
   sizeToDiameterMm, sizeToCircumferenceMm, diameterToSize, fingerDiameterFor, clampSize, fmt,
-} from './sizes.js?v=202612081156';
-import { attachLensSeg, initButtons, setLoading } from './ui-glass.js?v=202612081156';
-import { initNav } from './ui-nav.js?v=202612081156';
-import { createRingCarousel } from './ui-carousel.js?v=202612081156';
-import { initHalftoneFooter } from './ui-footer.js?v=202612081156';
-import { createSizingFlow } from './ui-sizing.js?v=202612081156';
+} from './sizes.js?v=202612081300';
+import { attachLensSeg, initButtons, setLoading } from './ui-glass.js?v=202612081300';
+import { initNav } from './ui-nav.js?v=202612081300';
+import { createRingCarousel } from './ui-carousel.js?v=202612081300';
+import { initHalftoneFooter } from './ui-footer.js?v=202612081300';
+import { createSizingFlow } from './ui-sizing.js?v=202612081300';
 
 /* ------------------------------------------------------------------ config */
 const params = new URLSearchParams(location.search);
@@ -1308,7 +1308,7 @@ function revealStage() {
 async function initCustom() {
   if (!scene || !carousel) return;
   try {
-    const m = await import('./ui-custom.js?v=202612081156');
+    const m = await import('./ui-custom.js?v=202612081300');
     customFlow = m.createCustomFlow({
       state,
       setCustomRings,

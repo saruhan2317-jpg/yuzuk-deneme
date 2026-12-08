@@ -26,7 +26,7 @@
 //
 // All results are ESTIMATES; the UI must say so and advise confirming with a physical ring sizer.
 
-import { FINGERS } from './measure.js?v=202612081156';
+import { FINGERS } from './measure.js?v=202612081300';
 
 /* ======================================================================================= references
  * Dimensions (verified 2026-12):
@@ -2390,8 +2390,9 @@ export const CARD_RADIUS_MM = 3.18;
  *  away (an earlier layout: under the thumb, beside the forearm) let small corner / tilt errors grow into ±3–5
  *  sizes between sessions. Portrait: card upright (long side along the fingers); landscape: card lying. */
 const TPL_SLOTS = {
-  portrait: { card: { cx: 84, cy: -36, w: 53.98, h: 85.6 }, coin: { cx: 67, cy: -44 } },
-  landscape: { card: { cx: 108, cy: -70, w: 85.6, h: 53.98 }, coin: { cx: 70, cy: -52 } },
+  // beside the thumb, left of the index finger (where customers put it naturally), clear of the fingers
+  portrait: { card: { cx: -82, cy: -142, w: 53.98, h: 85.6 }, coin: { cx: -72, cy: -118 } },
+  landscape: { card: { cx: -100, cy: -128, w: 85.6, h: 53.98 }, coin: { cx: -74, cy: -118 } },
 };
 /** Fractions of the frame kept free: top (chips), bottom (message), sides. */
 const TPL_MARGINS = { portrait: { t: 0.085, b: 0.14, s: 0.045 }, landscape: { t: 0.12, b: 0.15, s: 0.04 } };
@@ -2443,6 +2444,8 @@ export const FIT_TOL = {
   tilt: { ok: 14, near: 24 },
 };
 const HAND_FIT_IDX = [0, 1, 5, 9, 13, 17];
+/** follow mode: hand size relative to the frame-filling template (distance to the phone) */
+export const FOLLOW_SCALE = { ok: [0.5, 1.3], near: [0.38, 1.6] };
 
 /** Similarity (scale, rotation, translation) between observed and template points. */
 function similarityFit(obs, tpl) {
@@ -2481,7 +2484,34 @@ export function templateFit(layout, landmarks, refRes) {
   const T = FIT_TOL;
   const out = { hand: { state: 'none' }, ref: { state: 'none' }, tilt: { state: 'none', deg: null }, score: 0 };
   if (!layout) return out;
+  let slot = layout.slot;
   if (landmarks && landmarks.length >= 21) {
+    const obs = HAND_FIT_IDX.map((i) => landmarks[i]);
+    const tpl = HAND_FIT_IDX.map((i) => layout.lm[i]);
+    const f = similarityFit(obs, tpl);
+    if (layout.follow !== false) {
+      // the template FOLLOWS the hand: no aligning the hand to an outline; only the distance (hand size) matters.
+      // xf maps template px to image px (similarity about the template's centroid of the fit points).
+      const tc = tpl.reduce((a, q) => ({ x: a.x + q.x / tpl.length, y: a.y + q.y / tpl.length }), { x: 0, y: 0 });
+      const oc = { x: tc.x + f.dx, y: tc.y + f.dy };
+      const c = Math.cos(f.rot) * f.scale, sn = Math.sin(f.rot) * f.scale;
+      const xf = { a: c, b: sn, c: -sn, d: c, e: oc.x - (c * tc.x - sn * tc.y), f: oc.y - (sn * tc.x + c * tc.y), scale: f.scale, rot: f.rot };
+      out.follow = xf;
+      const mp = (q) => ({ x: xf.a * q.x + xf.c * q.y + xf.e, y: xf.b * q.x + xf.d * q.y + xf.f });
+      const sc0 = mp({ x: slot.cx, y: slot.cy });
+      slot = { ...slot, cx: sc0.x, cy: sc0.y, longPx: slot.longPx * f.scale, angle: (slot.angle || 0) + f.rot };
+      out.slot = slot;
+      const okS = (v, r) => v >= r[0] && v <= r[1];
+      const mir = templateLayout({ W: layout.W, H: layout.H, side: layout.side === 'left' ? 'right' : 'left', refId: layout.refId, finger: layout.finger });
+      const fm = similarityFit(obs, HAND_FIT_IDX.map((i) => mir.lm[i]));
+      const h = { offN: 0, dx: 0, dy: 0, scale: f.scale, rotDeg: 0, shapeErr: f.rms, wrongSide: fm.rms < 0.6 * f.rms && f.rms > 0.12, follow: true };
+      h.state = okS(f.scale, FOLLOW_SCALE.ok) ? 'ok' : okS(f.scale, FOLLOW_SCALE.near) ? 'near' : 'off';
+      out.hand = h;
+    }
+  }
+  if (out.hand.follow) {
+    // reference: anywhere beside the hand is fine (the slot is a suggestion); only its size must suit the hand
+  } else if (landmarks && landmarks.length >= 21) {
     const obs = HAND_FIT_IDX.map((i) => landmarks[i]);
     const tpl = HAND_FIT_IDX.map((i) => layout.lm[i]);
     const f = similarityFit(obs, tpl);
@@ -2498,7 +2528,7 @@ export function templateFit(layout, landmarks, refRes) {
   }
   const r = refRes;
   if (r && (r.ok || r.corners || r.ellipse) && r.center) {
-    const sl = layout.slot;
+    const sl = slot;
     const dx = r.center.x - sl.cx, dy = r.center.y - sl.cy;
     const offN = hyp(dx, dy) / sl.longPx;
     let sizePx, rotDeg = 0;
@@ -2519,6 +2549,7 @@ export function templateFit(layout, landmarks, refRes) {
     const scale = sizePx / sl.longPx;
     const okS = (v, rr) => v >= rr[0] && v <= rr[1];
     const st = !r.ok ? 'off'
+      : out.hand.follow ? (okS(scale, T.ref.nearScale) ? 'ok' : 'near')
       : offN <= T.ref.off && okS(scale, T.ref.scale) && rotDeg <= T.ref.rot ? 'ok'
         : offN <= T.ref.nearOff && okS(scale, T.ref.nearScale) ? 'near' : 'off';
     out.ref = { state: st, offN, dx: dx / sl.longPx, dy: dy / sl.longPx, scale, rotDeg, found: !!r.ok };
