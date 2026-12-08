@@ -368,6 +368,9 @@ export function computeMatte(img, opts = {}) {
     }
   }
 
+  // e-commerce screenshots: drop card borders / badges / buttons, keep the main object, recover near-white metal
+  const main = opts.isolate === false ? null : isolateMain(alpha, pre, img, T, G, dEff);
+
   applyOps(alpha, pre, img, opts.ops || [], T, G);
 
 
@@ -401,8 +404,268 @@ export function computeMatte(img, opts = {}) {
     T, G, gradMed: pre.gradMed, holeInfo: holes.map((h) => [Math.round(h.area), +(h.mg || 0).toFixed(1), !!h.loose]), sigma: bg.sigma, inlierFrac: bg.inlierFrac, fgFrac, borderTouch, holes: holes.length, textured,
     busy: borderTouch > 0.3 || fgFrac > 0.7 || (textured && fgFrac > 0.45),
     tiny: fgFrac < 0.004,
+    main,
   };
   return { alpha, width: W, height: H, bg, bgRGB: pre.bgRGB, stats, holes };
+}
+
+/* ------------------------------------------------------------------ main object (shop screenshots) */
+function erode(mask, W, H, r) {
+  const inv = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) inv[i] = mask[i] ? 0 : 1;
+  const d = dilate(inv, W, H, r);
+  for (let i = 0; i < W * H; i++) d[i] = d[i] ? 0 : 1;
+  return d;
+}
+/** Chamfer (3-4) distance to the nearest 0 pixel, in px. */
+function distIn(mask, W, H) {
+  const N = W * H, d = new Float32Array(N);
+  const BIG = 1e9;
+  for (let i = 0; i < N; i++) d[i] = mask[i] ? BIG : 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x; if (!d[i]) continue;
+    let v = d[i];
+    if (x > 0) v = Math.min(v, d[i - 1] + 3); else v = Math.min(v, 3);
+    if (y > 0) { v = Math.min(v, d[i - W] + 3); if (x > 0) v = Math.min(v, d[i - W - 1] + 4); if (x < W - 1) v = Math.min(v, d[i - W + 1] + 4); } else v = Math.min(v, 3);
+    d[i] = v;
+  }
+  for (let y = H - 1; y >= 0; y--) for (let x = W - 1; x >= 0; x--) {
+    const i = y * W + x; if (!d[i]) continue;
+    let v = d[i];
+    if (x < W - 1) v = Math.min(v, d[i + 1] + 3); else v = Math.min(v, 3);
+    if (y < H - 1) { v = Math.min(v, d[i + W] + 3); if (x < W - 1) v = Math.min(v, d[i + W + 1] + 4); if (x > 0) v = Math.min(v, d[i + W - 1] + 4); } else v = Math.min(v, 3);
+    d[i] = v;
+  }
+  for (let i = 0; i < N; i++) d[i] /= 3;
+  return d;
+}
+/** Convex hull (monotone chain) of the mask's row extremes, rasterised. */
+function hullMask(mask, W, H) {
+  const pts = [];
+  for (let y = 0; y < H; y++) {
+    let a = -1, b = -1;
+    for (let x = 0; x < W; x++) if (mask[y * W + x]) { if (a < 0) a = x; b = x; }
+    if (a >= 0) { pts.push([a, y]); if (b !== a) pts.push([b, y]); }
+  }
+  const out = new Uint8Array(W * H);
+  if (pts.length < 3) return out;
+  pts.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const p of pts) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  for (let k = pts.length - 1; k >= 0; k--) { const p = pts[k]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+  const hull = lo.slice(0, -1).concat(up.slice(0, -1));
+  let y0 = H, y1 = -1;
+  for (const p of hull) { y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  for (let y = y0; y <= y1; y++) {
+    let xa = W, xb = -1;
+    for (let k = 0; k < hull.length; k++) {
+      const p = hull[k], q = hull[(k + 1) % hull.length];
+      if ((p[1] <= y && q[1] >= y) || (q[1] <= y && p[1] >= y)) {
+        if (p[1] === q[1]) { xa = Math.min(xa, p[0], q[0]); xb = Math.max(xb, p[0], q[0]); }
+        else { const x = p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]); xa = Math.min(xa, x); xb = Math.max(xb, x); }
+      }
+    }
+    for (let x = Math.max(0, Math.ceil(xa)); x <= Math.min(W - 1, Math.floor(xb)); x++) out[y * W + x] = 1;
+  }
+  return out;
+}
+
+/**
+ * Keep only the ring in a shop screenshot / product card: remove long thin straight lines (card borders, dividers),
+ * components touching the picture border (badges, buttons, neighbouring cards), and anything away from the main
+ * object; then, on clean light backgrounds, recover near-white metal (band on a light-grey card) from weak edges:
+ * closed weak-edge barrier, flood from outside the object's hull, thin enclosed regions = metal, the wide one = hoop.
+ * Works in place on alpha. Returns a small report (or null when nothing was done).
+ */
+function isolateMain(alpha, pre, img, T, G, dEff) {
+  const { width: W, height: H } = img;
+  const N = W * H, S = Math.max(W, H);
+  const solid = new Uint8Array(N);
+  for (let i = 0; i < N; i++) solid[i] = alpha[i] >= 128 ? 1 : 0;
+  // (a) long straight lines: pixels on a vertical run >= 45% of H that is thin horizontally (and vice versa)
+  // UI frame lines are 1–3 px and run across most of the picture; a ring's band (even a thin one seen from the top)
+  // is thicker and shorter than that
+  const thin = Math.max(3, Math.round(S * 0.008));
+  const line = new Uint8Array(N);
+  const runV = Math.round(H * 0.45), runH = Math.round(W * 0.45);
+  for (let x = 0; x < W; x++) {
+    let y = 0;
+    while (y < H) {
+      if (!solid[y * W + x]) { y++; continue; }
+      let e = y; while (e < H && solid[e * W + x]) e++;
+      if (e - y >= runV) for (let k = y; k < e; k++) line[k * W + x] |= 1;
+      y = e;
+    }
+  }
+  for (let y = 0; y < H; y++) {
+    let x = 0;
+    while (x < W) {
+      if (!solid[y * W + x]) { x++; continue; }
+      let e = x; while (e < W && solid[y * W + e]) e++;
+      if (e - x >= runH) for (let k = x; k < e; k++) line[y * W + k] |= 2;
+      x = e;
+    }
+  }
+  let nLine = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, l = line[i];
+    if (!l) continue;
+    // thickness across the run
+    let ok = false;
+    if (l & 1) { let a = x, b = x; while (a > 0 && solid[i - (x - a) - 1]) a--; while (b < W - 1 && solid[i + (b - x) + 1]) b++; ok = b - a + 1 <= thin; }
+    if (!ok && (l & 2)) { let a = y, b = y; while (a > 0 && solid[(a - 1) * W + x]) a--; while (b < H - 1 && solid[(b + 1) * W + x]) b++; ok = b - a + 1 <= thin; }
+    if (ok) { line[i] = 4; nLine++; }
+  }
+  if (nLine) {
+    const lm = new Uint8Array(N);
+    for (let i = 0; i < N; i++) lm[i] = line[i] === 4 ? 1 : 0;
+    const lmD = dilate(lm, W, H, 1);
+    for (let i = 0; i < N; i++) if (lmD[i]) { solid[i] = 0; alpha[i] = 0; }
+  }
+  // (b, c) group nearby pieces (pavé stones, prongs) and pick the main object
+  const rl = Math.max(2, Math.round(S * 0.012));
+  const grp = components(dilate(solid, W, H, rl), W, H);
+  const gs = grp.comps.map((c) => ({ id: c.id, n: 0, sx: 0, sy: 0, minx: W, miny: H, maxx: -1, maxy: -1, border: false, sat: 0 }));
+  const d = img.data;
+  for (let i = 0; i < N; i++) {
+    if (!solid[i]) continue;
+    const g = gs[grp.labels[i] - 1]; if (!g) continue;
+    const x = i % W, y = (i - x) / W;
+    g.n++; g.sx += x; g.sy += y;
+    if (x < g.minx) g.minx = x; if (x > g.maxx) g.maxx = x; if (y < g.miny) g.miny = y; if (y > g.maxy) g.maxy = y;
+    if (x <= 1 || y <= 1 || x >= W - 2 || y >= H - 2) g.border = true;
+    const r = d[i * 4], gg = d[i * 4 + 1], b = d[i * 4 + 2], mx = Math.max(r, gg, b);
+    g.sat += mx ? (mx - Math.min(r, gg, b)) / mx : 0;
+  }
+  const diag = Math.hypot(W, H);
+  let best = null, bestScore = 0;
+  for (const g of gs) {
+    if (!g.n) continue;
+    g.cx = g.sx / g.n; g.cy = g.sy / g.n; g.sat /= g.n;
+    const bw = g.maxx - g.minx + 1, bh = g.maxy - g.miny + 1;
+    g.thinLine = Math.min(bw, bh) <= thin * 1.5 && Math.max(bw, bh) > S * 0.15;
+    const dc = Math.hypot(g.cx - W / 2, g.cy - H / 2) / (0.5 * diag);
+    let score = g.n * (1 - 0.75 * Math.min(1, dc));
+    if (g.border) score *= 0.15;
+    if (g.thinLine) score *= 0.05;
+    if (score > bestScore) { bestScore = score; best = g; }
+  }
+  if (!best || best.n < N * 0.002) return null;
+  // a main object that fills / crosses the whole frame (close-up photo): nothing to isolate
+  if (best.border && (best.maxx - best.minx > W * 0.9 || best.maxy - best.miny > H * 0.9)) return { skipped: 'fullframe', lines: nLine };
+  const mw = best.maxx - best.minx + 1, mh = best.maxy - best.miny + 1;
+  const ex = Math.max(mw, mh) * 0.08;
+  const keep = new Uint8Array(gs.length + 1);
+  keep[best.id] = 1;
+  let dropped = 0;
+  for (const g of gs) {
+    if (!g.n || g === best) continue;
+    const overlaps = g.maxx >= best.minx - ex && g.minx <= best.maxx + ex && g.maxy >= best.miny - ex && g.miny <= best.maxy + ex;
+    const ok = overlaps && !g.thinLine && !(g.border && !best.border) && !(g.sat > 0.35 && g.n < best.n * 0.2 && !(g.minx >= best.minx && g.maxx <= best.maxx && g.miny >= best.miny && g.maxy <= best.maxy)) && g.n >= best.n * 0.003;
+    if (ok) keep[g.id] = 1; else dropped++;
+  }
+  const lab = grp.labels;
+  for (let i = 0; i < N; i++) if (alpha[i] && (!lab[i] || !keep[lab[i]])) alpha[i] = 0;
+  const report = { lines: nLine, dropped, box: [best.minx, best.miny, mw, mh] };
+
+  // (d) recover near-white metal on clean light backgrounds (bright band on a light-grey card)
+  const bg = pre.bg;
+  const bgL = toL(bg.coef[0][0], bg.coef[1][0], bg.coef[2][0]);
+  // only for screenshots of shop pages / product cards (frame lines or border-touching UI were found): on plain
+  // product photos the regular matte is already good and the weak-edge barrier would add contact shadows
+  if (bg.sigma > 6 || bg.inlierFrac < 0.6 || bgL < 185 || !(nLine > 0 || dropped > 0)) return report;
+  const objM = new Uint8Array(N);
+  for (let i = 0; i < N; i++) objM[i] = alpha[i] >= 128 ? 1 : 0;
+  const hull = dilate(hullMask(objM, W, H), W, H, Math.max(4, Math.round(Math.max(mw, mh) * 0.05)));
+  const Tl = Math.max(4.5, T * 0.5), Gl = Math.max(6, G * 0.45);
+  const bar = new Uint8Array(N);
+  // broad-scale contrast: a thin faint line (the band's edge) loses most of it, a soft shadow keeps it
+  const d0b = blur3(blur3(blur3(pre.d0, W, H), W, H), W, H);
+  for (let i = 0; i < N; i++) {
+    if (!hull[i]) continue;
+    // soft contact shadow (darker, neutral, smooth, broad) is not metal; metal's grey reflections come with edges
+    const shadowLike = pre.ds[i] < Tl * 1.5 && pre.grad[i] < Gl * 1.5 && d0b[i] > 0.7 * pre.d0[i];
+    bar[i] = objM[i] || pre.grad[i] > Gl || (pre.d0[i] > Tl && !shadowLike) ? 1 : 0;
+  }
+  const rc = Math.max(2, Math.round(Math.max(mw, mh) * 0.025));
+  const closed = erode(dilate(bar, W, H, rc), W, H, rc);
+  for (let i = 0; i < N; i++) if (!hull[i]) closed[i] = 0;
+  // flood from outside the hull through non-barrier pixels
+  const out = new Uint8Array(N), q = new Int32Array(N);
+  let qt = 0;
+  for (let i = 0; i < N; i++) if (!hull[i]) { out[i] = 1; }
+  for (let i = 0; i < N; i++) {
+    if (out[i] || closed[i]) continue;
+    const x = i % W;
+    if ((x > 0 && out[i - 1]) || (x < W - 1 && out[i + 1]) || (i >= W && out[i - W]) || (i < N - W && out[i + W]) || x === 0 || x === W - 1 || i < W || i >= N - W) { out[i] = 1; q[qt++] = i; }
+  }
+  let qh = 0;
+  while (qh < qt) {
+    const i = q[qh++], x = i % W;
+    const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i >= W ? i - W : -1, i < N - W ? i + W : -1];
+    for (const j of nb) if (j >= 0 && !out[j] && !closed[j]) { out[j] = 1; q[qt++] = j; }
+  }
+  // undo the closing on the outside: regrow the outside into closed-but-background-like pixels
+  {
+    let front = [];
+    for (let i = 0; i < N; i++) if (out[i] && hull[i]) front.push(i);
+    for (let step = 0; step <= rc + 1 && front.length; step++) {
+      const next = [];
+      for (const i of front) {
+        const x = i % W;
+        const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i >= W ? i - W : -1, i < N - W ? i + W : -1];
+        for (const j of nb) if (j >= 0 && !out[j] && !bar[j]) { out[j] = 1; closed[j] = 0; next.push(j); }
+      }
+      front = next;
+    }
+  }
+  // enclosed regions: thin ones are metal (band face between its edges, gaps between stones), wide ones are the hoop
+  const encl = new Uint8Array(N);
+  for (let i = 0; i < N; i++) encl[i] = !out[i] && !closed[i] ? 1 : 0;
+  const ec = components(encl, W, H);
+  const dist = distIn(encl, W, H);
+  const maxR = new Float32Array(ec.comps.length + 1);
+  for (let i = 0; i < N; i++) if (ec.labels[i] && dist[i] > maxR[ec.labels[i]]) maxR[ec.labels[i]] = dist[i];
+  const thrR = Math.max(3, Math.max(mw, mh) * 0.05);
+  const fillC = new Uint8Array(ec.comps.length + 1);
+  let filled = 0, holesN = 0;
+  let hullArea = 0;
+  for (let i = 0; i < N; i++) hullArea += hull[i];
+  for (const c of ec.comps) {
+    // the real hoop opening is wide (a good part of the ring's width) and large; anything else enclosed is metal
+    const isHoop = maxR[c.id] > thrR && c.maxx - c.minx + 1 >= mw * 0.3 && c.area >= hullArea * 0.04;
+    if (!isHoop) { fillC[c.id] = 1; filled += c.area; } else holesN++;
+  }
+  // a wide hole (the hoop) may leak into the band face through a gap in the band's faint inner edge: the hoop proper
+  // is the morphological opening of the region; thin strips hanging off it are metal
+  let hoopCore = null;
+  if (holesN) {
+    const wide = new Uint8Array(N);
+    for (let i = 0; i < N; i++) wide[i] = ec.labels[i] && !fillC[ec.labels[i]] ? 1 : 0;
+    const ro = Math.max(2, Math.round(thrR * 0.75));
+    // disc opening via chamfer distances (a square one would leave the hoop's elliptic rim behind as "metal")
+    const dw = distIn(wide, W, H);
+    const notCore = new Uint8Array(N);
+    for (let i = 0; i < N; i++) notCore[i] = dw[i] >= ro ? 0 : 1;
+    const dc = distIn(notCore, W, H);
+    hoopCore = new Uint8Array(N);
+    for (let i = 0; i < N; i++) hoopCore[i] = dc[i] <= ro + 1.5 ? 1 : 0;
+    for (let i = 0; i < N; i++) if (wide[i] && !hoopCore[i]) { fillC[ec.labels[i]] = fillC[ec.labels[i]] || 2; }
+  }
+  // background next to the object (outside + hoop): the weak-edge rim there stays as computed by the matte
+  const bgSide = new Uint8Array(N);
+  for (let i = 0; i < N; i++) bgSide[i] = out[i] || (ec.labels[i] && !fillC[ec.labels[i]]) || (hoopCore && hoopCore[i] && ec.labels[i] && fillC[ec.labels[i]] === 2) ? 1 : 0;
+  const nearBg = dilate(bgSide, W, H, 2);
+  let added = 0;
+  for (let i = 0; i < N; i++) {
+    if (alpha[i] >= 128) continue;
+    const l = ec.labels[i];
+    // weak-edge / closing pixels count only inside the object (not the faint outer rim next to the outside)
+    const fillIt = (closed[i] && !nearBg[i]) || (l && (fillC[l] === 1 || (fillC[l] === 2 && !hoopCore[i])));
+    if (fillIt) { alpha[i] = 255; added++; }
+  }
+  return { ...report, added, filled, hoops: holesN, rc };
 }
 
 function blur3(s, W, H) {
@@ -642,6 +905,38 @@ function maskOf(cut, thr = 128) {
 }
 const normDeg = (d) => { d = ((d + 180) % 360 + 360) % 360 - 180; return d; };
 
+/**
+ * Which way is "up" (towards the head / stone)? roll is known modulo 180°. Votes: (1) the sparkle centroid (stones
+ * = dense bright / high-contrast texels) lies on the head side, (2) the silhouette reaches further on the head side,
+ * (3) prior: product shots show the head at the top of the picture. Returns roll (deg), possibly turned by 180°.
+ */
+function headSide(cut, m, roll, cx, cy) {
+  const W = cut.width, H = cut.height, d = cut.data;
+  const r = roll * Math.PI / 180, e2x = Math.sin(r), e2y = -Math.cos(r);
+  let up = 0, dn = 0, sw = 0, sv = 0, vs = 0, n = 0;
+  const Lm = (i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const i = y * W + x;
+    if (!m[i]) continue;
+    const v = (x - cx) * e2x + (y - cy) * e2y;
+    if (v > up) up = v; if (-v > dn) dn = -v;
+    // local contrast (sparkle): |Laplacian| of luminance
+    const lap = Math.abs(4 * Lm(i) - Lm(i - 1) - Lm(i + 1) - Lm(i - W) - Lm(i + W));
+    const w = lap > 60 ? lap : 0;
+    sw += w; sv += w * v; vs += v; n++;
+  }
+  const ext = Math.max(up, dn, 1);
+  let vote = 0;
+  if (sw > 0 && n) {
+    const sc = (sv / sw - vs / n) / ext;       // sparkle centroid relative to the mass centroid, in silhouette units
+    vote += clamp(sc * 6, -1.5, 1.5);
+  }
+  vote += clamp((up - dn) / ext * 4, -1, 1);
+  // prior: e2 pointing up in the picture (roll near 0) unless the evidence says otherwise
+  vote += 0.35 * Math.cos(r);
+  return vote < 0 ? normDeg(roll + 180) : roll;
+}
+
 /** Automatic fit guess. */
 export function analyzeCutout(cut) {
   const W = cut.width, H = cut.height;
@@ -668,15 +963,7 @@ export function analyzeCutout(cut) {
     roll = hole.angle * 180 / Math.PI;           // hole major axis = across the finger
     roll = normDeg(roll);
     if (roll > 90) roll -= 180; if (roll < -90) roll += 180;
-    // head side: the side (along e2) where the silhouette reaches further from the hole centre
-    const r = roll * Math.PI / 180, e2x = Math.sin(r), e2y = -Math.cos(r);
-    let up = 0, dn = 0;
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      if (!m[y * W + x]) continue;
-      const v = (x - cx) * e2x + (y - cy) * e2y;
-      if (v > up) up = v; if (-v > dn) dn = -v;
-    }
-    if (dn > up * 1.08) roll = normDeg(roll + 180);
+    roll = headSide(cut, m, roll, cx, cy);
     beta = clamp(Math.acos(clamp(hole.minor / Math.max(1, hole.major), 0.05, 0.98)) * 180 / Math.PI, 15, 80);
   } else {
     view = elong > 1.45 ? 'top' : 'angled';
@@ -685,15 +972,7 @@ export function analyzeCutout(cut) {
     if (roll > 90) roll -= 180; if (roll < -90) roll += 180;
     beta = view === 'top' ? 90 : 35;
     if (view === 'angled') {
-      // no hole: assume the head is the part furthest from the centroid along e2
-      const r = roll * Math.PI / 180, e2x = Math.sin(r), e2y = -Math.cos(r);
-      let up = 0, dn = 0;
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        if (!m[y * W + x]) continue;
-        const v = (x - cx) * e2x + (y - cy) * e2y;
-        if (v > up) up = v; if (-v > dn) dn = -v;
-      }
-      if (dn > up * 1.08) roll = normDeg(roll + 180);
+      roll = headSide(cut, m, roll, cx, cy);
     }
   }
   const frame = { view, roll, beta, cx, cy, flip: false };

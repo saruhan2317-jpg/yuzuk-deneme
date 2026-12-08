@@ -1327,6 +1327,13 @@ async function initCustom() {
       catalog: () => ({ RINGS: rings.RINGS, METALS: rings.METALS }),
       selectCatalog: (id) => { selectRing(id); revealStage(); },
       thumbFor: (id) => document.querySelector(`.ring-card[data-ring="${CSS.escape(id)}"] .ring-thumb img`)?.getAttribute('src') || '',
+      fingerPoint: () => {
+        const p = state.pose, ov = document.querySelector('#overlay');
+        if (!p || !ov || !state.srcW || !state.srcH) return null;
+        const r = ov.getBoundingClientRect();
+        if (!r.height) return null;
+        return { x: r.left + (p.center.x / state.srcW) * r.width, y: r.top + (p.center.y / state.srcH) * r.height };
+      },
     });
     customFlow.honestNote = m.HONEST_NOTE;
     api.custom = customFlow;
@@ -1335,8 +1342,8 @@ async function initCustom() {
     const head = $('.card-collection .card-head');
     if (head && !$('.cu-entry')) {
       const wrap = document.createElement('div');
-      wrap.className = 'cu-entry';
-      wrap.innerHTML = '<button type="button" class="btn lm" data-action="custom-open"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Kendi yüzüğünü yükle</span></button>';
+      wrap.className = 'cu-entry cu-entry-prominent';
+      wrap.innerHTML = '<button type="button" class="btn lm" data-action="custom-open"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="cu-entry-txt"><span>Kendi yüzüğünü yükle</span><small>Ürün fotoğrafı ya da ekran görüntüsü</small></span></button>';
       head.after(wrap);
     }
     document.addEventListener('click', (e) => { if (e.target.closest('[data-action="custom-open"]')) customFlow.open(); });

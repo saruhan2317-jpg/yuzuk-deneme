@@ -66,12 +66,24 @@ const STYLE = `
 .cu-seg.wide button { flex: 1 1 0; }
 .cu-actions { display: flex; gap: 10px; justify-content: space-between; flex-wrap: wrap; }
 .cu-actions .btn { flex: 1 1 140px; }
-.cu-sheet { position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; max-height: 46vh; overflow-y: auto; overscroll-behavior: contain;
+.cu-sheet { position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;
   padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px;
   background: var(--surface); border-top: 1px solid var(--line-strong); border-radius: 18px 18px 0 0; box-shadow: 0 -18px 40px -18px #000; }
-@supports (height: 1svh) { .cu-sheet { max-height: 46svh; } }
+@supports (height: 1svh) { .cu-sheet { max-height: 40svh; } }
 .cu-sheet[hidden] { display: none; }
-.cu-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cu-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; position: sticky; top: -10px; z-index: 1;
+  margin: -10px -14px 0; padding: 4px 14px 6px; background: var(--surface); }
+.cu-sheet-head .cu-head-btns { display: flex; gap: 8px; align-items: center; }
+.cu-grip { display: block; width: 100%; height: 22px; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; touch-action: none; }
+.cu-grip::before { content: ""; display: block; width: 44px; height: 5px; margin: 8px auto 0; border-radius: 3px; background: var(--line-strong); }
+.cu-toggle { min-height: 44px; padding: 0 14px; border-radius: 999px; border: 0; background: var(--bg-deep, var(--bg)); color: var(--text-dim);
+  box-shadow: inset 0 0 0 1px var(--line); font: inherit; font-size: .82rem; cursor: pointer; }
+.cu-sheet.is-collapsed { overflow: hidden; }
+.cu-sheet.is-collapsed > :not(.cu-sheet-head) { display: none; }
+/* while a slider is dragged the sheet turns see-through so the finger under it stays visible */
+.cu-sheet.is-scrubbing { background: transparent; border-top-color: transparent; box-shadow: none; }
+.cu-sheet.is-scrubbing > :not(.is-active-field) { visibility: hidden; }
+.cu-sheet.is-scrubbing .is-active-field { background: color-mix(in srgb, var(--surface) 82%, transparent); border-radius: 12px; padding: 4px 8px; }
 .cu-sheet-head strong { font: 400 1.15rem var(--serif); color: var(--gold-hi); }
 .cu-sheet .note { margin: 0; }
 .cu-fit-top { display: grid; grid-template-columns: 112px 1fr; gap: 10px; align-items: center; }
@@ -111,11 +123,18 @@ const STYLE = `
 .cu-badge { position: absolute; top: 8px; left: 8px; padding: 1px 6px; border-radius: 999px; font-size: .56rem; letter-spacing: .04em;
   background: var(--gold); color: var(--gold-ink); text-transform: uppercase; }
 .ring-card .cu-badge { top: 12px; left: 12px; font-size: .6rem; }
-body.cu-fitting { --stage-max-h: min(50vh, calc(54vh - 40px)); padding-bottom: 46vh; }
-@supports (height: 1svh) { body.cu-fitting { --stage-max-h: min(50svh, calc(54svh - 40px)); padding-bottom: 46svh; } }
+body.cu-fitting { --stage-max-h: min(52vh, calc(58vh - 40px)); padding-bottom: 40vh; }
+@supports (height: 1svh) { body.cu-fitting { --stage-max-h: min(52svh, calc(58svh - 40px)); padding-bottom: 40svh; } }
+.cu-entry.cu-entry-prominent { padding: 6px 16px 14px; }
+.cu-entry-prominent .btn { width: 100%; min-height: 58px; justify-content: center; gap: 12px; font-size: 1rem; }
+.cu-entry-prominent .btn svg { width: 22px; height: 22px; flex: none; }
+.cu-entry-prominent .cu-entry-txt { display: grid; text-align: left; line-height: 1.2; }
+.cu-entry-prominent .cu-entry-txt small { font-size: .74rem; font-weight: 400; opacity: .72; letter-spacing: 0; text-transform: none; }
 @media (min-width: 900px) {
   .cu-sheet { left: auto; right: 16px; top: calc(var(--head-h) + 12px); bottom: 16px; width: 380px; max-height: none;
     border-radius: var(--radius); border: 1px solid var(--line-strong); }
+  .cu-sheet .cu-grip, .cu-sheet .cu-toggle { display: none; }
+  .cu-entry-prominent .btn { width: auto; min-width: 100%; }
   @supports (height: 1svh) { .cu-sheet { max-height: none; } }
   body.cu-fitting { padding-bottom: 0; --stage-max-h: min(72vh, calc(100vh - 180px)); }
   body.cu-fitting .panel { visibility: hidden; }
@@ -309,8 +328,13 @@ export function createCustomFlow(host) {
   sheet.hidden = true;
   sheet.setAttribute('aria-label', 'Yüzüğü yerleştirin');
   sheet.innerHTML = `
-    <div class="cu-sheet-head"><strong>Yüzüğü yerleştirin</strong>
-      <button type="button" class="icon-btn" data-cu="fit-cancel" aria-label="Vazgeç"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div class="cu-sheet-head" style="flex-wrap: wrap">
+      <button type="button" class="cu-grip" data-cu="grip" aria-label="Paneli gizle / göster" aria-expanded="true"></button>
+      <strong>Yüzüğü yerleştirin</strong>
+      <span class="cu-head-btns">
+        <button type="button" class="cu-toggle" data-cu="toggle" aria-expanded="true">Gizle</button>
+        <button type="button" class="icon-btn" data-cu="fit-cancel" aria-label="Vazgeç"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      </span></div>
     <div class="cu-nohand" data-cu="nohand" hidden>
       <p>Önizleme için elinizi gösterin: kamerayı açın ya da elinizin fotoğrafını yükleyin.</p>
       <div class="cu-pick-row">
@@ -626,10 +650,52 @@ export function createCustomFlow(host) {
     S('recut').hidden = !rec.src;
     syncFit();
     host.refresh(rec);
+    setCollapsed(false);
     host.revealStage();
     renderSuggestions();
     sheet.scrollTop = 0;
+    keepFingerVisible();
   }
+  /* phones: the sheet must not hide the finger with the ring — compact sheet, Gizle/Göster, see-through while dragging */
+  function setCollapsed(on) {
+    sheet.classList.toggle('is-collapsed', on);
+    const t = q('toggle', sheet), g = q('grip', sheet);
+    t.textContent = on ? 'Göster' : 'Gizle';
+    t.setAttribute('aria-expanded', String(!on)); g.setAttribute('aria-expanded', String(!on));
+    keepFingerVisible();
+  }
+  function keepFingerVisible() {
+    // scroll the page so the ring finger sits in the free area between the header and the sheet
+    setTimeout(() => requestAnimationFrame(() => {
+      if (sheet.hidden || matchMedia('(min-width: 900px)').matches) return;
+      const fy = host.fingerPoint?.()?.y;
+      if (!(fy > -1e6)) return;
+      const headB = document.querySelector('.site-head')?.getBoundingClientRect().bottom || 0;
+      const top = sheet.getBoundingClientRect().top;
+      if (fy > headB + 24 && fy < top - 24) return;
+      window.scrollBy({ top: fy - (headB + top) / 2, behavior: 'auto' });
+    }), 60);
+  }
+  q('toggle', sheet).addEventListener('click', () => setCollapsed(!sheet.classList.contains('is-collapsed')));
+  q('grip', sheet).addEventListener('click', () => setCollapsed(!sheet.classList.contains('is-collapsed')));
+  {
+    let gy = null;
+    q('grip', sheet).addEventListener('pointerdown', (e) => { gy = e.clientY; });
+    q('grip', sheet).addEventListener('pointerup', (e) => {
+      if (gy == null) return;
+      const dy = e.clientY - gy; gy = null;
+      if (Math.abs(dy) > 24) { e.preventDefault(); setCollapsed(dy > 0); }
+    });
+  }
+  const endScrub = () => { sheet.classList.remove('is-scrubbing'); for (const f of sheet.querySelectorAll('.is-active-field')) f.classList.remove('is-active-field'); };
+  sheet.addEventListener('pointerdown', (e) => {
+    const r = e.target.closest?.('input[type="range"]');
+    if (!r || matchMedia('(min-width: 900px)').matches) return;
+    (r.closest('.cu-field') || r).classList.add('is-active-field');
+    sheet.classList.add('is-scrubbing');
+  });
+  for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, endScrub);
+  sheet.addEventListener('change', endScrub);
   function endFit(commit) {
     if (!fitRec) return;
     const rec = fitRec;

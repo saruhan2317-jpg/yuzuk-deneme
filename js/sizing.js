@@ -1771,6 +1771,10 @@ export function confidenceFor({ sigmaRel, pxPerMm, tiltDeg, n = 1, refQuality = 
  * @param source  canvas / video / image (same pixel space as pose.landmarks)
  * @param {object} o { finger, measureWidth, workCanvas, stations=[0.5,0.6,0.7], fine=true }
  */
+/** accepted finger width / anthropometric prior width per station (see measureFingerProfile) */
+export const STATION_RATIO = [0.77, 1.35];
+/** accepted ring-seat width / knuckle span (index MCP -> pinky MCP) in image px (see analyzeFrame) */
+export const FINGER_PALM_RATIO = [0.215, 0.4];
 export function measureFingerProfile(source, W, H, pose, o) {
   const f = FINGERS[o.finger] || FINGERS.ring;
   const L = pose.landmarks;
@@ -1786,8 +1790,11 @@ export function measureFingerProfile(source, W, H, pose, o) {
     const C = { x: A.x + d[0] * t, y: A.y + d[1] * t };
     const m = o.measureWidth(o.workCanvas, source, W, H, C, u, pr, L2D, target, rows, false);
     if (!m || !m.ok) return null;
+    // width vs the landmark (palm-size) prior: measured on composites, correctly found edges give 0.84–1.0 × prior,
+    // while a finger whose shaded side melts into a dark / wooden table gives 0.65–0.72 × prior (only the lit
+    // part is found). Such frames under-size by 4–7 sizes and made results jump between sessions: refuse them.
     const ratio = m.widthPx / prior;
-    if (ratio < 0.65 || ratio > 1.5) return null;
+    if (ratio < STATION_RATIO[0] || ratio > STATION_RATIO[1]) return null;
     const p = [-m.dir[1], m.dir[0]];
     const hw = m.widthPx / 2;
     return {
@@ -1868,13 +1875,25 @@ export function analyzeFrame({ imageData, source, pose, ref, finger = 'ring', me
   if (!(fw.mm > FW[0] && fw.mm < FW[1]) || (knMm && fw.mm > knMm * 1.15)) {
     out.reason = 'no-edges'; out.implausible = { widthMm: fw.mm, knuckleMm: knMm }; checks.edges = false; return out;
   }
+  // hand-vs-reference cross-check that does not depend on the reference at all: finger width / knuckle span
+  // (index MCP -> pinky MCP), both in image px. Adult hands: ~0.24–0.33 (the repeatability composites: 0.26–0.31).
+  // A finger whose shaded side merged with a dark / wooden table measures ~0.19 and gave sizes 5 for true 12–17.
+  const palmPx0 = handGeometry(pose.landmarks)?.palmPx;
+  if (finger !== 'thumb' && palmPx0 > 0) {
+    const fr = seatPx / palmPx0;
+    if (fr < FINGER_PALM_RATIO[0] || fr > FINGER_PALM_RATIO[1]) {
+      out.reason = 'no-edges'; out.implausible = { widthMm: fw.mm, fingerPalmRatio: fr }; checks.edges = false; return out;
+    }
+  }
   const est = estimateRingSize({ widthMm: fw.mm, knuckleMm: knMm, finger, sigmaRel });
   out.ok = true;
   out.sample = {
     circumferenceMm: est.circumferenceMm, widthMm: fw.mm, widthPx: seatPx, knuckleMm: knMm, mmPerPx: r.mmPerPx, pxPerMm,
     sigmaRel, tiltDeg: r.tiltDeg, heightCorr: fw.heightCorr, refCenter: r.center, refSizePx: 1 / r.mmPerPx, fingerCenter: { x: (seatPts.a.x + seatPts.b.x) / 2, y: (seatPts.a.y + seatPts.b.y) / 2 },
     refQuality: clamp(r.quality.coverage * 1.1, 0, 1) * clamp(r.quality.inlierFrac * 1.15, 0, 1) * (r.palmOdd ? 0.6 : 1),
-    flatNz: nz,
+    flatNz: nz, palmMm: r.palmMm ?? null,
+    // landmark-based palm span in px (index MCP -> pinky MCP), for the hand-vs-reference scale cross-check
+    palmPx: handGeometry(pose.landmarks)?.palmPx ?? null,
   };
   out.estimate = est;
   return out;
@@ -1892,8 +1911,10 @@ export function summarize(samples, finger = 'ring', extra = {}) {
   const spreadRel = samples.length > 2 ? agg.spread / agg.value / Math.sqrt(Math.max(1, samples.length / 3)) : 0;
   const sigmaRel = Math.sqrt(meas ** 2 / Math.max(1, samples.length / 3) + spreadRel ** 2 + 0.01 ** 2);
   const est = estimateRingSize({ widthMm: w.value, knuckleMm: kn.n ? kn.value : null, finger, sigmaRel });
-  // keep the per-sample circumference median (includes per-frame knuckle logic) as the central value
-  const C = agg.value;
+  // legacy: the per-sample circumference median (includes per-frame knuckle logic) is the central value;
+  // v2 (extra.central === 'width'): the size follows from the robust width / knuckle values themselves, so a
+  // knuckle measurement that flickers between frames cannot flip the per-sample circumferences
+  const C = extra.central === 'width' ? est.circumferenceMm : agg.value;
   const sigmaMm = C * Math.sqrt(K_SIGMA_REL ** 2 + sigmaRel ** 2);
   const eq = sizeEquivalents(C);
   const clampS = (v) => clamp(v, 5, 30);
@@ -1929,6 +1950,39 @@ export function summarize(samples, finger = 'ring', extra = {}) {
   };
 }
 
+/**
+ * Combine independent results (e.g. two live measurements after "Tekrar ölç"): circumference mean weighted by
+ * each result's measurement precision; the stated spread is the larger of the formal error and the observed
+ * disagreement. Rounding to a size happens only here, at the end.
+ */
+export function combineResults(list) {
+  const rs = (list || []).filter((r) => r && Number.isFinite(r.circumferenceMm));
+  if (!rs.length) return null;
+  const w = rs.map((r) => 1 / Math.max(0.3, r.sigmaMeasMm || 1) ** 2);
+  const sw = w.reduce((a, b) => a + b, 0);
+  const C = rs.reduce((a, r, i) => a + w[i] * r.circumferenceMm, 0) / sw;
+  const formal = Math.sqrt(1 / sw);
+  const disagree = rs.length > 1 ? Math.sqrt(rs.reduce((a, r) => a + (r.circumferenceMm - C) ** 2, 0) / (rs.length - 1)) / Math.sqrt(rs.length) : 0;
+  const measMm = Math.max(formal, disagree);
+  const sigmaMm = Math.sqrt((C * K_SIGMA_REL) ** 2 + measMm ** 2);
+  const eq = sizeEquivalents(C);
+  const clampS = (v) => clamp(v, 5, 30);
+  const lv = { low: 0, medium: 1, high: 2 }, names = ['low', 'medium', 'high'];
+  const conf = names[Math.min(...rs.map((r) => lv[r.confidence] ?? 1))];
+  const wm = (k) => { const v = rs.filter((r) => Number.isFinite(r[k])); return v.length ? v.reduce((a, r) => a + r[k], 0) / v.length : null; };
+  return {
+    ...rs[rs.length - 1],
+    circumferenceMm: C, sigmaMm, sigmaMeasMm: measMm,
+    sizeTR: clampS(eq.tr), sizeExact: eq.trExact,
+    range: [clampS(Math.min(Math.round(C - sigmaMm - 40), eq.tr)), clampS(Math.max(Math.round(C + sigmaMm - 40), eq.tr))],
+    diameterMm: eq.diameterMm, eu: eq.eu, us: eq.us, clamped: eq.tr < 5 || eq.tr > 30,
+    widthMm: wm('widthMm'), knuckleMm: wm('knuckleMm'), pxPerMm: wm('pxPerMm'),
+    n: rs.reduce((a, r) => a + (r.n || 1), 0), rawN: rs.reduce((a, r) => a + (r.rawN || r.n || 1), 0),
+    confidence: conf, confidenceScore: Math.min(...rs.map((r) => r.confidenceScore ?? 0.5)),
+    combined: rs.length, partial: false,
+  };
+}
+
 /* ======================================================================================= stateful sizer */
 /** Robust subset: samples within max(3 MAD, 2.5 %) of the median circumference. */
 export function rejectOutliers(samples, key = 'circumferenceMm') {
@@ -1938,8 +1992,44 @@ export function rejectOutliers(samples, key = 'circumferenceMm') {
   return samples.filter((x) => Math.abs(x[key] - m) <= d);
 }
 
+/** Live session timing used by js/ui-sizing.js (and the test harness): after softDeadlineMs a result is given
+ *  from ≥ softMin samples; at timeoutMs from ≥ timeoutMin samples, otherwise the flow stops with a reason. */
+export const LIVE_TIMING = { softDeadlineMs: 20000, softMin: 3, timeoutMs: 45000, timeoutMin: 3 };
+
 /** Live completion rule (see createSizer): enough samples, and either consistent or simply many. */
 export const LIVE_RULE = { minSamples: 8, consistentRel: 0.03, maxSamples: 14, slowAfterMs: 9000, slowMin: 5 };
+/**
+ * v2 rule (repeatability, see test/m_run.py): frames are cross-checked against each other before they count
+ * (CROSS_CHECK), frames taken inside the placement template are preferred, and the session ends only when the
+ * running median of the finger width has settled: the last `stableK` medians lie within `stableMm`.
+ * maxSamples / maxMs cap the time; the 20 s / 45 s deadlines of the flow still apply on top.
+ */
+export const LIVE_RULE_V2 = { mode: 'v2', minSamples: 10, consistentRel: 0.035, stableK: 4, stableMm: 0.3, maxSamples: 24, maxMs: 15000, maxTiltDeg: 24, slowAfterMs: 12000, slowMin: 6 };
+/** Within-session consistency (same hand, same reference => same palm size in mm and same finger/palm ratio). */
+export const CROSS_CHECK = { palmRel: 0.06, ratioRel: 0.08, widthMadK: 3, widthMinRel: 0.025, minN: 5 };
+
+/** Drop frames that disagree with the session: wrong reference scale (palm in mm), wrong finger edges (finger /
+ *  palm px ratio), and plain width outliers (MAD). Returns the kept list (original order). */
+export function crossCheck(list, cc = CROSS_CHECK) {
+  if (list.length < cc.minN) return list.slice();
+  let keep = list;
+  const relFilter = (arr, get, tol) => {
+    const v = arr.map(get).filter(Number.isFinite);
+    if (v.length < cc.minN) return arr;
+    const m = median(v);
+    return arr.filter((x) => { const g = get(x); return !Number.isFinite(g) || Math.abs(g / m - 1) <= tol; });
+  };
+  keep = relFilter(keep, (x) => x.palmMm, cc.palmRel);
+  keep = relFilter(keep, (x) => (x.palmPx ? x.widthPx / x.palmPx : NaN), cc.ratioRel);
+  if (keep.length >= 4) {
+    const w = keep.map((x) => x.widthMm), m = median(w);
+    const d = Math.max(cc.widthMadK * 1.4826 * mad(w, m), cc.widthMinRel * m);
+    keep = keep.filter((x) => Math.abs(x.widthMm - m) <= d);
+  }
+  return keep.length >= 3 ? keep : list.slice();
+}
+/** a frame taken with hand + reference roughly in the template and the phone roughly level */
+const alignedSample = (x) => !x.fitHand || ((x.fitHand === 'ok' || x.fitHand === 'near') && (x.fitRef === 'ok' || x.fitRef === 'near') && !(x.tiltDeg > FIT_TOL.tilt.near));
 
 /**
  * Live / photo sizing session.
@@ -1959,10 +2049,13 @@ export const LIVE_RULE = { minSamples: 8, consistentRel: 0.03, maxSamples: 14, s
 export function createSizer(o = {}) {
   const ref = REFERENCES[o.refId] || REFERENCES['try-1'];
   const finger = o.finger || 'ring';
-  const rule = { ...LIVE_RULE, ...(o.rule || {}) };
+  const v2 = !(o.rule && o.rule.mode === 'legacy');
+  const rule = { ...(v2 ? LIVE_RULE_V2 : LIVE_RULE), ...(o.rule || {}) };
+  let medHist = [], stableInfo = '';
   const target = o.targetSamples || rule.minSamples;
   const wc = o.workCanvas || (o.createWorkCanvas ? o.createWorkCanvas() : null);
   let samples = [], prevRef = null, result = null, frames = 0, firstSampleT = null;
+  let layout = o.layout || null;
   const counts = {};
 
   function status(an, moving) {
@@ -1981,7 +2074,19 @@ export function createSizer(o = {}) {
     const m = median(v);
     return (1.4826 * mad(v, m)) / m;
   }
+  /** v2: the frames the result is computed from */
+  function pool() {
+    const kept = crossCheck(samples);
+    const al = kept.filter(alignedSample);
+    return al.length >= Math.min(rule.minSamples, Math.max(3, kept.length * 0.5)) ? al : kept;
+  }
   function finalize() {
+    if (v2) {
+      const keep = pool();
+      const r = summarize(keep.length >= 3 ? keep : samples, finger, { rawN: samples.length, central: 'width' });
+      if (r) { r.aligned = keep.filter(alignedSample).length; r.stable = stableInfo; }
+      return r;
+    }
     const keep = rejectOutliers(samples);
     return summarize(keep.length >= 3 ? keep : samples, finger, { rawN: samples.length });
   }
@@ -1991,14 +2096,23 @@ export function createSizer(o = {}) {
     get samples() { return samples.slice(); },
     get result() { return result; },
     get counts() { return { ...counts }; },
-    reset() { samples = []; prevRef = null; result = null; frames = 0; firstSampleT = null; for (const k in counts) delete counts[k]; },
+    reset() { samples = []; prevRef = null; result = null; frames = 0; firstSampleT = null; medHist = []; stableInfo = ''; for (const k in counts) delete counts[k]; },
+    get stableInfo() { return stableInfo; },
+    /** placement template (templateLayout) the frames are judged against; null = no template */
+    setLayout(l) { layout = l || null; },
+    get layout() { return layout; },
     feed({ imageData, source, pose, t = 0 }) {
       frames++;
       const an = analyzeFrame({ imageData, source, pose, ref, finger, measureWidth: o.measureWidth, workCanvas: wc, fine: false });
       an.widthSource = pose?.widthSource || null;
+      const fit = layout ? templateFit(layout, pose?.landmarks || null, an.ref) : null;
       let moving = false;
+      // v2: a very oblique reference estimate (> maxTiltDeg) is more often a wrong corner / ellipse than a real
+      // view, and those frames produced the ±10-size outliers of the repeatability test: not a sample
+      if (v2 && an.ok && an.sample.tiltDeg > rule.maxTiltDeg) { an.ok = false; an.reason = 'not-level'; an.checks.level = false; }
       if (an.ok) {
         const sm = an.sample;
+        if (fit) { sm.fitScore = fit.score; sm.fitHand = fit.hand.state; sm.fitRef = fit.ref.state; sm.handScale = fit.hand.scale ?? null; }
         const sizePx = sm.refSizePx * (ref.kind === 'card' ? ref.widthMm : ref.diameterMm);
         if (prevRef && t - prevRef.t < 400) moving = hyp(sm.refCenter.x - prevRef.c.x, sm.refCenter.y - prevRef.c.y) > 0.25 * sizePx;
         prevRef = { c: sm.refCenter, t };
@@ -2011,12 +2125,27 @@ export function createSizer(o = {}) {
       const key = an.ok ? (moving ? 'moving' : 'ok') : an.reason || 'no-ref';
       counts[key] = (counts[key] || 0) + 1;
       const n = samples.length;
-      const consistent = n >= rule.minSamples && spreadRel(rejectOutliers(samples)) <= rule.consistentRel;
-      const slow = n >= rule.slowMin && firstSampleT != null && t - firstSampleT >= rule.slowAfterMs;
-      const done = !result && (consistent || n >= rule.maxSamples || slow);
+      let done;
+      if (v2) {
+        const P = pool();
+        if (an.ok && !moving && P.length) {
+          medHist.push(median(P.map((x) => x.widthMm)));
+          if (medHist.length > 12) medHist.shift();
+        }
+        const lastK = medHist.slice(-rule.stableK);
+        const settle = lastK.length >= rule.stableK ? Math.max(...lastK) - Math.min(...lastK) : Infinity;
+        stableInfo = Number.isFinite(settle) ? `medyan oynaması ${settle.toFixed(2)} mm` : '';
+        const stable = P.length >= rule.minSamples && settle <= rule.stableMm && spreadRel(P) <= rule.consistentRel;
+        const capped = n >= rule.maxSamples || (firstSampleT != null && t - firstSampleT >= rule.maxMs && P.length >= rule.slowMin);
+        done = !result && (stable || capped);
+      } else {
+        const consistent = n >= rule.minSamples && spreadRel(rejectOutliers(samples)) <= rule.consistentRel;
+        const slow = n >= rule.slowMin && firstSampleT != null && t - firstSampleT >= rule.slowAfterMs;
+        done = !result && (consistent || n >= rule.maxSamples || slow);
+      }
       if (done) result = finalize();
       const progress = Math.min(1, n / rule.minSamples);
-      return { status: status(an, moving), analysis: an, progress, done: !!result, result, frames, n, target: rule.minSamples };
+      return { status: status(an, moving), analysis: an, fit, progress, done: !!result, result, frames, n, target: rule.minSamples };
     },
     /** timeout path: a result from what was collected (lower confidence, wider range), or null */
     finishEarly(min = 3) {
@@ -2026,8 +2155,9 @@ export function createSizer(o = {}) {
       result.partial = true;
       // few frames: the spread is barely known -> one more size of margin each side, never "high"
       result.range = [clamp(result.range[0] - 1, 5, 30), clamp(result.range[1] + 1, 5, 30)];
-      if (samples.length < 5) { result.confidence = 'low'; result.confidenceScore = Math.min(result.confidenceScore, 0.4); }
-      else if (result.confidence === 'high') { result.confidence = 'medium'; result.confidenceScore = Math.min(result.confidenceScore, 0.7); }
+      // repeatability test (test/m_run.py): results from < 10 frames were within ±1.5 sizes of the truth in only
+      // ~35 % of sessions (65 % with ≥ 10), so a partial result is always 'low' and says so
+      result.confidence = 'low'; result.confidenceScore = Math.min(result.confidenceScore, 0.4);
       return result;
     },
     photo({ imageData, source, pose, otherHands = null }) {
@@ -2129,3 +2259,272 @@ export function planarPose(corners, wMm, hMm, geo) {
   return { H: Hi.map((v) => v / k), tiltDeg: (Math.acos(clamp(Math.abs(Mr[2][2]), 0, 1)) * 180) / Math.PI, rmsPx: Math.sqrt(e / 8), distMm: tt[2] };
 }
 export const _cardDbg = { scoreQuad, edgeSegments, mergeCollinear, supportMap, sideSupport, planeGeometry };
+
+/* ======================================================================================= placement template
+ * A stylised back-of-the-hand silhouette (fingers up, slightly spread) plus a slot for the reference, drawn on
+ * the stage like a document-scanner frame. The customer puts hand and card / coin where the template shows, so
+ * every session sees the scene from a similar distance and angle (similar px/mm, similar perspective).
+ *
+ * Geometry is in MILLIMETRES of an average adult hand (hand length wrist crease -> middle fingertip ≈ 190 mm,
+ * MediaPipe wrist(0) -> middle MCP(9) ≈ 82 mm, index MCP(5) -> pinky MCP(17) ≈ 61 mm, ring finger ≈ 18 mm),
+ * so the card (85.60 × 53.98 mm) and coin slots are TRUE TO SCALE relative to the hand.
+ * Coordinates: image space (x right, y down) of a RIGHT hand seen from above, back of the hand up: thumb on the
+ * LEFT. Origin = MediaPipe landmark 0 (wrist). The left hand is the mirror image (x -> -x).
+ */
+const deg = Math.PI / 180;
+/** finger specs: base (MCP landmark, mm), angle from "up" (deg, + = towards the pinky side), length MCP -> very tip,
+ *  widths at base / tip, joint fractions for the PIP / DIP / TIP landmarks, web height (mm above the MCP) */
+const TPL_FINGERS = {
+  thumb: { base: [-19, -16], ang: -41, len: 82, w0: 27, w1: 19.5, j: [0.34, 0.63, 0.9], lm: [1, 2, 3, 4] },
+  index: { base: [-24, -78], ang: -9, len: 97, w0: 19.5, w1: 15.5, j: [0.46, 0.74, 0.94], lm: [5, 6, 7, 8] },
+  middle: { base: [0, -82], ang: -1, len: 108, w0: 20, w1: 16, j: [0.45, 0.74, 0.945], lm: [9, 10, 11, 12] },
+  ring: { base: [19.5, -79], ang: 8, len: 100, w0: 18.5, w1: 15, j: [0.45, 0.74, 0.94], lm: [13, 14, 15, 16] },
+  pinky: { base: [36, -70], ang: 18, len: 80, w0: 16, w1: 13, j: [0.44, 0.72, 0.93], lm: [17, 18, 19, 20] },
+};
+const TPL_WEB = 20; // finger webbing ≈ 20 mm above the MCP knuckle (dorsal view)
+const fdir = (a) => [Math.sin(a * deg), -Math.cos(a * deg)];
+const fnorm = (a) => [Math.cos(a * deg), Math.sin(a * deg)]; // towards the pinky side
+
+/** 21 template landmarks (mm, right hand, origin wrist). */
+export function templateLandmarks() {
+  const L = Array.from({ length: 21 }, () => ({ x: 0, y: 0 }));
+  for (const f of Object.values(TPL_FINGERS)) {
+    const d = fdir(f.ang);
+    if (f.lm[0] === 1) {
+      L[1] = { x: f.base[0], y: f.base[1] };
+      f.j.forEach((t, i) => { L[f.lm[i + 1]] = { x: f.base[0] + d[0] * f.len * t, y: f.base[1] + d[1] * f.len * t }; });
+    } else {
+      L[f.lm[0]] = { x: f.base[0], y: f.base[1] };
+      f.j.forEach((t, i) => { L[f.lm[i + 1]] = { x: f.base[0] + d[0] * f.len * t, y: f.base[1] + d[1] * f.len * t }; });
+    }
+  }
+  return L;
+}
+
+function fingerSide(f, sgn, t0, t1, n = 7) {
+  const d = fdir(f.ang), nn = fnorm(f.ang), pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = t0 + (t1 - t0) * (i / n);
+    const u = clamp(t / f.len, 0, 1);
+    // gentle taper with slight joint bulges (PIP / DIP) so the fingers read as fingers, not tubes
+    const w = f.w0 + (f.w1 - f.w0) * u + 0.9 * Math.exp(-(((u - f.j[0]) / 0.06) ** 2)) + 0.5 * Math.exp(-(((u - f.j[1]) / 0.05) ** 2));
+    pts.push([f.base[0] + d[0] * t + sgn * nn[0] * w / 2, f.base[1] + d[1] * t + sgn * nn[1] * w / 2]);
+  }
+  return sgn > 0 ? pts.reverse() : pts;
+}
+function fingerTip(f, n = 8) {
+  const d = fdir(f.ang), nn = fnorm(f.ang), r = f.w1 / 2;
+  const c = [f.base[0] + d[0] * (f.len - r), f.base[1] + d[1] * (f.len - r)];
+  const pts = [];
+  for (let i = 1; i < n; i++) {
+    const a = Math.PI * (i / n); // from -n through d to +n
+    pts.push([c[0] - nn[0] * r * Math.cos(a) + d[0] * r * Math.sin(a), c[1] - nn[1] * r * Math.cos(a) + d[1] * r * Math.sin(a)]);
+  }
+  return pts;
+}
+
+/** Outline polygon (mm, right hand) from the left forearm edge around the fingers to the right forearm edge. */
+export function templateOutlinePoints(forearmMm = 70) {
+  const F = TPL_FINGERS;
+  const P = [];
+  const add = (arr) => { for (const p of arr) P.push(p); };
+  // forearm + thenar (thumb side, left)
+  add([[-28, forearmMm], [-28.5, 36], [-30, 23], [-31.8, 11], [-33, 0]]);
+  // thumb: outer side up, tip, inner side down to the thumb-index web
+  add(fingerSide(F.thumb, -1, 7, F.thumb.len - F.thumb.w1 / 2));
+  add(fingerTip(F.thumb));
+  add(fingerSide(F.thumb, 1, 40, F.thumb.len - F.thumb.w1 / 2));
+  P.push([-33.5, -61]); // web thumb–index (rounded)
+  const order = ['index', 'middle', 'ring', 'pinky'];
+  for (let i = 0; i < order.length; i++) {
+    const f = F[order[i]];
+    const tL = i === 0 ? 5 : TPL_WEB, tR = i === order.length - 1 ? 14 : TPL_WEB;
+    add(fingerSide(f, -1, tL, f.len - f.w1 / 2));
+    add(fingerTip(f));
+    add(fingerSide(f, 1, tR, f.len - f.w1 / 2));
+    if (i < order.length - 1) {
+      // web between this finger and the next: just below the two side ends
+      const a = P[P.length - 1], g = F[order[i + 1]];
+      const b = fingerSide(g, -1, TPL_WEB, TPL_WEB + 1, 1)[0];
+      P.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 3.5]);
+    }
+  }
+  // ulnar (pinky side) palm edge, wrist, forearm
+  add([[46.5, -57], [46, -38], [42.5, -19], [36, -3], [30.5, 12], [28.5, 30], [28, forearmMm]]);
+  return P;
+}
+
+/** Smooth SVG path through points (Catmull-Rom -> cubic Bézier), numbers rounded to 0.01 mm. */
+export function smoothPath(P, closed = false, tension = 0.5) {
+  const n = P.length;
+  const r = (v) => Math.round(v * 100) / 100;
+  const get = (i) => (closed ? P[(i + n) % n] : P[clamp(i, 0, n - 1)]);
+  let d = `M${r(P[0][0])} ${r(P[0][1])}`;
+  const last = closed ? n : n - 1;
+  for (let i = 0; i < last; i++) {
+    const p0 = get(i - 1), p1 = get(i), p2 = get(i + 1), p3 = get(i + 2);
+    const k = tension / 3;
+    const c1 = [p1[0] + (p2[0] - p0[0]) * k, p1[1] + (p2[1] - p0[1]) * k];
+    const c2 = [p2[0] - (p3[0] - p1[0]) * k, p2[1] - (p3[1] - p1[1]) * k];
+    d += `C${r(c1[0])} ${r(c1[1])} ${r(c2[0])} ${r(c2[1])} ${r(p2[0])} ${r(p2[1])}`;
+  }
+  return closed ? d + 'Z' : d;
+}
+
+/** Ring seat marker of a finger (mm, right hand): the two edge points at ~55 % of the proximal phalanx. */
+export function templateSeat(finger = 'ring') {
+  const f = TPL_FINGERS[finger] || TPL_FINGERS.ring;
+  // proximal phalanx just above the finger web, where a ring sits
+  const t = finger === 'thumb' ? f.len * 0.5 : TPL_WEB + 8;
+  const d = fdir(f.ang), nn = fnorm(f.ang);
+  const w = f.w0 + (f.w1 - f.w0) * (t / f.len);
+  const c = [f.base[0] + d[0] * t, f.base[1] + d[1] * t];
+  return { a: { x: c[0] - nn[0] * w * 0.6, y: c[1] - nn[1] * w * 0.6 }, b: { x: c[0] + nn[0] * w * 0.6, y: c[1] + nn[1] * w * 0.6 }, c: { x: c[0], y: c[1] } };
+}
+
+/** ID-1 corner radius (ISO/IEC 7810: 2.88–3.48 mm). */
+export const CARD_RADIUS_MM = 3.18;
+/** Reference slot (mm, right hand, origin wrist) per layout, beside the pinky-side edge of the palm, as close to
+ *  the ring finger's seat as it can be without touching the hand: the scale is transferred from the reference to
+ *  the finger through the plane geometry, and the repeatability test (test/m_run.py) showed that a card ~190 mm
+ *  away (an earlier layout: under the thumb, beside the forearm) let small corner / tilt errors grow into ±3–5
+ *  sizes between sessions. Portrait: card upright (long side along the fingers); landscape: card lying. */
+const TPL_SLOTS = {
+  portrait: { card: { cx: 84, cy: -36, w: 53.98, h: 85.6 }, coin: { cx: 67, cy: -44 } },
+  landscape: { card: { cx: 108, cy: -70, w: 85.6, h: 53.98 }, coin: { cx: 70, cy: -52 } },
+};
+/** Fractions of the frame kept free: top (chips), bottom (message), sides. */
+const TPL_MARGINS = { portrait: { t: 0.085, b: 0.14, s: 0.045 }, landscape: { t: 0.12, b: 0.15, s: 0.04 } };
+
+/**
+ * Template placed in a W × H source frame (image px).
+ * @returns {{orient, side, sx, pxPerMm, origin:{x,y}, toPx(p), slot:{kind, cx, cy, w, h, r, rx, diameterMm?}, lm:[{x,y}] (px), palmLenPx, outline:string (mm path), seat}}
+ */
+export function templateLayout({ W, H, side = 'right', refId = 'card', finger = 'ring' }) {
+  const ref = REFERENCES[refId] || REFERENCES.card;
+  const orient = W >= H * 1.05 ? 'landscape' : 'portrait';
+  const sx = side === 'left' ? -1 : 1;
+  const sl = TPL_SLOTS[orient][ref.kind === 'card' ? 'card' : 'coin'];
+  const outlinePts = templateOutlinePoints();
+  // content bounding box (mm): hand (without the forearm tail) + slot (both slot kinds, so card and coin layouts
+  // share one scale and the hand does not jump when the reference changes)
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  const grow = (x, y) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); };
+  for (const [x, y] of outlinePts) if (y < 12) grow(x, y);
+  const cs = TPL_SLOTS[orient].card;
+  grow(cs.cx - cs.w / 2, cs.cy - cs.h / 2); grow(cs.cx + cs.w / 2, cs.cy + cs.h / 2);
+  const M = TPL_MARGINS[orient];
+  const availW = W * (1 - 2 * M.s), availH = H * (1 - M.t - M.b);
+  const s = Math.min(availW / (x1 - x0), availH / (y1 - y0));
+  // centre the content (mirrored for the left hand)
+  const cxMm = (x0 + x1) / 2, cyMm = (y0 + y1) / 2;
+  const origin = { x: W / 2 - sx * cxMm * s, y: H * M.t + availH / 2 - cyMm * s };
+  const toPx = (p) => ({ x: origin.x + sx * p.x * s, y: origin.y + p.y * s });
+  const lm = templateLandmarks().map(toPx);
+  const c = toPx({ x: sl.cx, y: sl.cy });
+  const slot = ref.kind === 'card'
+    ? { kind: 'card', cx: c.x, cy: c.y, w: sl.w * s, h: sl.h * s, rx: CARD_RADIUS_MM * s, longPx: Math.max(sl.w, sl.h) * s, angle: sl.w >= sl.h ? 0 : Math.PI / 2 }
+    : { kind: 'coin', cx: c.x, cy: c.y, r: (ref.diameterMm / 2) * s, diameterMm: ref.diameterMm, longPx: ref.diameterMm * s };
+  const seat = templateSeat(finger);
+  return {
+    orient, side, sx, pxPerMm: s, origin, W, H, refId: ref.id, refKind: ref.kind, finger,
+    toPx, lm, slot, palmLenPx: hyp(lm[9].x - lm[0].x, lm[9].y - lm[0].y),
+    outline: smoothPath(outlinePts), outlinePts,
+    seat: { a: toPx(seat.a), b: toPx(seat.b), c: toPx(seat.c) },
+  };
+}
+
+/* ---------------------------------------------------------------------------------------- alignment */
+/** Template fit tolerances (generous: the template is a guide). "ok" = aligned (green); "near" = close enough for
+ *  the measurement to use the frame at full weight; beyond that frames are still used, with lower weight. */
+export const FIT_TOL = {
+  hand: { off: 0.32, scale: [0.86, 1.16], rot: 16, nearOff: 0.7, nearScale: [0.75, 1.33], nearRot: 30 },
+  ref: { off: 0.5, scale: [0.84, 1.19], rot: 22, nearOff: 1.2, nearScale: [0.72, 1.4] },
+  tilt: { ok: 14, near: 24 },
+};
+const HAND_FIT_IDX = [0, 1, 5, 9, 13, 17];
+
+/** Similarity (scale, rotation, translation) between observed and template points. */
+function similarityFit(obs, tpl) {
+  const n = obs.length;
+  let ox = 0, oy = 0, tx = 0, ty = 0;
+  for (let i = 0; i < n; i++) { ox += obs[i].x; oy += obs[i].y; tx += tpl[i].x; ty += tpl[i].y; }
+  ox /= n; oy /= n; tx /= n; ty /= n;
+  let so = 0, st = 0, dot = 0, crs = 0;
+  for (let i = 0; i < n; i++) {
+    const ax = obs[i].x - ox, ay = obs[i].y - oy, bx = tpl[i].x - tx, by = tpl[i].y - ty;
+    so += ax * ax + ay * ay; st += bx * bx + by * by;
+    dot += bx * ax + by * ay; crs += bx * ay - by * ax;
+  }
+  const scale = Math.sqrt(so / Math.max(1e-9, st));
+  const rot = Math.atan2(crs, dot);
+  // residual after the fit, relative to the template size
+  const c = Math.cos(rot), s2 = Math.sin(rot);
+  let res = 0;
+  for (let i = 0; i < n; i++) {
+    const bx = tpl[i].x - tx, by = tpl[i].y - ty;
+    const px = ox + scale * (c * bx - s2 * by), py = oy + scale * (s2 * bx + c * by);
+    res += (px - obs[i].x) ** 2 + (py - obs[i].y) ** 2;
+  }
+  return { dx: ox - tx, dy: oy - ty, scale, rot, rms: Math.sqrt(res / n) / Math.max(1e-9, Math.sqrt(st / n) * scale) };
+}
+
+/**
+ * How well hand and reference sit in the template.
+ * @param layout templateLayout(...)
+ * @param landmarks 21 hand landmarks (px) or null
+ * @param refRes detectReference result (or null)
+ * @returns {{hand:{state, offN, dx, dy, scale, rotDeg, wrongSide}, ref:{state, offN, dx, dy, scale, rotDeg}, tilt:{state, deg}, score}}
+ *   state: 'none' | 'off' | 'near' | 'ok'
+ */
+export function templateFit(layout, landmarks, refRes) {
+  const T = FIT_TOL;
+  const out = { hand: { state: 'none' }, ref: { state: 'none' }, tilt: { state: 'none', deg: null }, score: 0 };
+  if (!layout) return out;
+  if (landmarks && landmarks.length >= 21) {
+    const obs = HAND_FIT_IDX.map((i) => landmarks[i]);
+    const tpl = HAND_FIT_IDX.map((i) => layout.lm[i]);
+    const f = similarityFit(obs, tpl);
+    // the other hand fits the mirrored template: compare the residual shape error
+    const mir = templateLayout({ W: layout.W, H: layout.H, side: layout.side === 'left' ? 'right' : 'left', refId: layout.refId, finger: layout.finger });
+    const fm = similarityFit(obs, HAND_FIT_IDX.map((i) => mir.lm[i]));
+    const offN = hyp(f.dx, f.dy) / layout.palmLenPx;
+    const rotDeg = (f.rot * 180) / Math.PI;
+    const h = { offN, dx: f.dx / layout.palmLenPx, dy: f.dy / layout.palmLenPx, scale: f.scale, rotDeg, shapeErr: f.rms, wrongSide: fm.rms < 0.6 * f.rms && f.rms > 0.12 };
+    const okS = (v, r) => v >= r[0] && v <= r[1];
+    h.state = offN <= T.hand.off && okS(f.scale, T.hand.scale) && Math.abs(rotDeg) <= T.hand.rot ? 'ok'
+      : offN <= T.hand.nearOff && okS(f.scale, T.hand.nearScale) && Math.abs(rotDeg) <= T.hand.nearRot ? 'near' : 'off';
+    out.hand = h;
+  }
+  const r = refRes;
+  if (r && (r.ok || r.corners || r.ellipse) && r.center) {
+    const sl = layout.slot;
+    const dx = r.center.x - sl.cx, dy = r.center.y - sl.cy;
+    const offN = hyp(dx, dy) / sl.longPx;
+    let sizePx, rotDeg = 0;
+    if (r.corners && r.corners.length === 4) {
+      const c = r.corners;
+      const e = [0, 1, 2, 3].map((i) => ({ x: c[(i + 1) % 4].x - c[i].x, y: c[(i + 1) % 4].y - c[i].y }));
+      const l = e.map((v) => hyp(v.x, v.y));
+      const longI = l[0] + l[2] >= l[1] + l[3] ? 0 : 1;
+      sizePx = (l[longI] + l[longI + 2]) / 2;
+      const v = e[longI];
+      const ang = Math.atan2(v.y, v.x);
+      // undirected axis difference to the slot's long axis (a card rotated by 180° fits the same slot)
+      let d = Math.abs(ang - sl.angle) % Math.PI;
+      d = Math.min(d, Math.PI - d);
+      rotDeg = (d * 180) / Math.PI;
+    } else if (r.ellipse) sizePx = 2 * r.ellipse.a;
+    else sizePx = r.mmPerPx ? (sl.kind === 'card' ? REFERENCES.card.widthMm : sl.diameterMm) / r.mmPerPx : sl.longPx;
+    const scale = sizePx / sl.longPx;
+    const okS = (v, rr) => v >= rr[0] && v <= rr[1];
+    const st = !r.ok ? 'off'
+      : offN <= T.ref.off && okS(scale, T.ref.scale) && rotDeg <= T.ref.rot ? 'ok'
+        : offN <= T.ref.nearOff && okS(scale, T.ref.nearScale) ? 'near' : 'off';
+    out.ref = { state: st, offN, dx: dx / sl.longPx, dy: dy / sl.longPx, scale, rotDeg, found: !!r.ok };
+  }
+  if (r && r.ok && Number.isFinite(r.tiltDeg)) out.tilt = { deg: r.tiltDeg, state: r.tiltDeg <= T.tilt.ok ? 'ok' : r.tiltDeg <= T.tilt.near ? 'near' : 'off' };
+  const sc = { ok: 1, near: 0.6, off: 0.2, none: 0 };
+  out.score = (sc[out.hand.state] + sc[out.ref.state] + (out.tilt.state === 'none' ? 0.5 : sc[out.tilt.state])) / 3;
+  return out;
+}
