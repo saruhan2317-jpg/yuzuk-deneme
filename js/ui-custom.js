@@ -896,12 +896,24 @@ export function createCustomFlow(host) {
       try {
         if (!it || typeof it.img !== 'string' || !String(it.id).startsWith('custom:')) continue;
         const image = await decodeStored(it.img);
-        const r = { id: it.id, name: String(it.name || 'Benim yüzüğüm'), image, thumb: thumbOf(image), params: it.params || {}, meta: it.meta || {} };
-        r._stored = { url: it.img, scale: 1 }; r._storedFor = image;
+        const params = it.params || {};
+        let migrated = false;
+        if (params.hideFar && params.headDropPx === undefined) {
+          // saved before the head's lower part was kept: hide the interior in the picture, keep the head
+          try {
+            const an = CR.analyzeCutout(image);
+            params.headDropPx = an.headDropPx || 0;
+            const fm = an.hideFar ? CR.farMask(image, an) : null;
+            if (fm) { for (let i = 0; i < fm.length; i++) if (fm[i]) image.data[i * 4 + 3] = 0; CR.pushPullFill(image); }
+            migrated = true;
+          } catch (e) { params.headDropPx = 0; }
+        }
+        const r = { id: it.id, name: String(it.name || 'Benim yüzüğüm'), image, thumb: thumbOf(image), params, meta: it.meta || {} };
+        if (!migrated) { r._stored = { url: it.img, scale: 1 }; r._storedFor = image; }
         out.push(r);
       } catch (e) { console.warn('özel yüzük okunamadı', e); }
     }
-    if (out.length) { records = out; host.setCustomRings(records, null); }
+    if (out.length) { records = out; host.setCustomRings(records, null); if (out.some((r) => !r._stored)) persist(); }
   }
 
   function edit(id) {
