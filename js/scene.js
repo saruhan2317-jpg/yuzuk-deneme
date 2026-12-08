@@ -3,7 +3,7 @@
 // (+x right, +y up, +z toward camera) by flipping y and z: three = (x, -y, -z). Two flips = a proper rotation,
 // so handedness is preserved.
 import * as THREE from 'three';
-import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js?v=202612081133';
+import { buildRing, getEnvironment, applyEnvironment, addStudioLights, disposeObject, disposeEnvironments, setSkinReflection, ringFootprintMm } from './rings.js?v=202612081139';
 
 const FIT_BASE = 1.02;          // ring inner diameter = finger width × 1.02 × fitEase (a ring is a hair bigger than the finger)
 const OCCLUDER_SCALE = 0.975;   // occluder radius relative to finger radius (keeps it safely inside the ring)
@@ -16,7 +16,8 @@ const SKIN_REFLECTION = 0.5;    // how strongly polished metal mirrors the finge
 // towards the viewer. Texture coordinates come from a virtual "photo camera" (elevation beta above the ring plane),
 // so a top view (beta 90°) and a 3/4 product shot (beta ~20–45°) are both re-projected consistently.
 const CUSTOM_BAND_LIFT = 0.8;   // band surface radius = finger radius × fit + this (mm)
-const CUSTOM_TILT = 0.26;
+const CUSTOM_TILT = 0;          // extra tilt of photo rings (the whole scene now gets VIEW_TILT)
+const VIEW_TILT = 0.24;         // sin of the minimum finger tilt (tip away from the camera) used for drawing
 const CUSTOM_HEAD_FACE = 0.85;  // how far the head card turns towards the viewer (0 = fixed at the photo angle)
 const CUSTOM_NT = 112, CUSTOM_NY = 4;
 const smoothstep = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
@@ -375,6 +376,17 @@ export function createTryOnScene(canvas) {
       vA.set(pose.axis[0], -pose.axis[1], -(pose.axis[2] || 0));
       if (vA.lengthSq() < 1e-12) vA.set(0, 1, 0);
       vA.normalize();
+      // a finger lying flat in the picture would show the band as a straight bar; real hand photos almost always
+      // see the finger tip slightly away from the camera, so the band reads as an arc. Smoothly add that tilt when
+      // the measured one is small (monotonic in the measured z, so live tracking never jumps).
+      {
+        const z = vA.z, zt = z - VIEW_TILT * Math.exp(-(z / VIEW_TILT) * (z / VIEW_TILT));
+        const xy = Math.hypot(vA.x, vA.y);
+        if (xy > 1e-6) {
+          const k = Math.sqrt(Math.max(0, 1 - zt * zt)) / xy;
+          vA.set(vA.x * k, vA.y * k, zt);
+        }
+      }
       vN.set(pose.normal[0], -pose.normal[1], -(pose.normal[2] || 0));
       // Gram-Schmidt: normal ⟂ axis
       vN.addScaledVector(vA, -vN.dot(vA));

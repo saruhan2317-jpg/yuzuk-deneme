@@ -11,7 +11,7 @@
 //   openCamera(), loadPhoto(file), revealStage(), hasHand() -> bool,
 //   catalog() -> { RINGS, METALS }, selectCatalog(id), thumbFor(id) -> dataURL|''  (suggestions)
 // }
-import * as CR from './custom-ring.js?v=202612081133';
+import * as CR from './custom-ring.js?v=202612081139';
 
 const LS_KEY = 'yuzuk-deneme-ozel';
 const MAX_RINGS = 6;
