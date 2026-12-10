@@ -1,0 +1,33 @@
+name: YuzukOlcu
+options:
+  bundleIdPrefix: com.yuzukdeneme
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  YuzukOlcu:
+    type: application
+    platform: iOS
+    sources:
+      - YuzukOlcu
+    info:
+      path: YuzukOlcu/Info.plist
+      properties:
+        CFBundleDisplayName: "Yüzük Ölçü"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSCameraUsageDescription: "Parmağınızın kalınlığını ölçmek için kamera ve derinlik sensörü kullanılır. Görüntü telefonunuzdan dışarı gönderilmez."
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIUserInterfaceStyle: Dark
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuzukdeneme.olcu
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGNING_ALLOWED: NO

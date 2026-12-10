@@ -1,0 +1,66 @@
+name: iPhone uygulamasını derle
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode sürümü
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: Xcode projesini oluştur
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Derle (imzasız)
+        run: |
+          xcodebuild \
+            -project ios/YuzukOlcu.xcodeproj \
+            -scheme YuzukOlcu \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee build.log | grep -E "error:|warning: .*YuzukOlcu|BUILD" || true
+          test -d build/Build/Products/Release-iphoneos/YuzukOlcu.app
+
+      - name: .ipa paketi yap
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/YuzukOlcu.app Payload/
+          zip -qry YuzukOlcu.ipa Payload
+          ls -l YuzukOlcu.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YuzukOlcu-ipa
+          path: YuzukOlcu.ipa
+
+      - name: İndirme bağlantısını güncelle (ios-son)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ios-son --yes --cleanup-tag || true
+          gh release create ios-son YuzukOlcu.ipa \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "iPhone Yüzük Ölçü (son derleme)" \
+            --notes "Dal: ${GITHUB_REF_NAME}, işlem: ${GITHUB_SHA::7}. Sideloadly ile kurun."
+
+      - name: Hata günlüğü
+        if: failure()
+        run: grep -E "error" -A3 build.log | head -80 || true
