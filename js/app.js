@@ -6,19 +6,19 @@
 import {
   SIZE_TABLE, SIZE_MIN, SIZE_MAX, DEFAULT_DIAMETER_MM,
   sizeToDiameterMm, sizeToCircumferenceMm, diameterToSize, fingerDiameterFor, clampSize, fmt,
-} from './sizes.js?v=202612081352';
-import { attachLensSeg, initButtons, setLoading } from './ui-glass.js?v=202612081352';
-import { initNav } from './ui-nav.js?v=202612081352';
-import { createRingCarousel } from './ui-carousel.js?v=202612081352';
-import { initHalftoneFooter } from './ui-footer.js?v=202612081352';
-import { createSizingFlow } from './ui-sizing.js?v=202612081352';
+} from './sizes.js?v=202612102329';
+import { attachLensSeg, initButtons, setLoading } from './ui-glass.js?v=202612102329';
+import { initNav } from './ui-nav.js?v=202612102329';
+import { createRingCarousel } from './ui-carousel.js?v=202612102329';
+import { initHalftoneFooter } from './ui-footer.js?v=202612102329';
+import { createSizingFlow } from './ui-sizing.js?v=202612102329';
 
 /* ------------------------------------------------------------------ config */
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 const stubParam = params.get('stub');
 const isStubbed = (name) => stubParam !== null && (stubParam === '' || stubParam.split(',').includes(name));
-const moduleUrl = (name) => (isStubbed(name) ? `../test/c_stub_${name}.js` : `./${name}.js`);
+const moduleUrl = (name) => (isStubbed(name) ? `../test/c_stub_${name}.js` : `./${name}.js?v=202612102329`);
 
 const MAX_PHOTO_PX = 1600;
 const HINT_DEBOUNCE_MS = 600;
@@ -885,7 +885,9 @@ function openCamera(facing = state.facing) {
     // Called synchronously inside the click handler (user activation).
     p = md.getUserMedia({
       audio: false,
-      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      // 1080p: iPhones deliver it from the main (wide) camera; at 720p a finger at 30 cm is only ~55 px wide and
+      // 1 px of edge noise is ~2 % of the ring size
+      video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
     });
   } catch (e) {
     p = Promise.reject(e);
@@ -1308,7 +1310,7 @@ function revealStage() {
 async function initCustom() {
   if (!scene || !carousel) return;
   try {
-    const m = await import('./ui-custom.js?v=202612081352');
+    const m = await import('./ui-custom.js?v=202612102329');
     customFlow = m.createCustomFlow({
       state,
       setCustomRings,

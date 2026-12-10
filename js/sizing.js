@@ -26,7 +26,7 @@
 //
 // All results are ESTIMATES; the UI must say so and advise confirming with a physical ring sizer.
 
-import { FINGERS } from './measure.js?v=202612081352';
+import { FINGERS } from './measure.js?v=202612102329';
 
 /* ======================================================================================= references
  * Dimensions (verified 2026-12):
@@ -1023,6 +1023,8 @@ export function detectCard(img, o = {}) {
     corners: ord,
     H: Hm,
     Hpose: poseOk ? pose.H : null,
+    // camera centre in card-plane mm (z = height above the table): needed for the oblique-view correction
+    cam: cameraInPlane(poseOk ? pose.H : Hexact, geo),
     center: { x: cx, y: cy },
     mmPerPx,
     aspect,
@@ -1350,6 +1352,23 @@ export function tiltFromH(Hinv, geo) {
   if (!(L > 0)) return null;
   return (Math.acos(clamp(Math.abs(nrm[2]) / L, 0, 1)) * 180) / Math.PI;
 }
+/** Camera centre in plane coordinates (mm) from the image -> plane homography: K^-1 H = λ[r1 r2 t], C = -Rᵀt.
+ *  Returns { x, y, z } with z > 0 the camera height above the plane, or null. */
+export function cameraInPlane(Hinv, geo) {
+  const H = Hinv && invert3(Hinv);
+  if (!H) return null;
+  const col = (j) => [(H[j] - geo.cx * H[6 + j]) / geo.f, (H[3 + j] - geo.cy * H[6 + j]) / geo.f, H[6 + j]];
+  let r1 = col(0), r2 = col(1), t = col(2);
+  const lam = 2 / (hyp(...r1) + hyp(...r2));
+  if (!Number.isFinite(lam)) return null;
+  r1 = r1.map((v) => v * lam); r2 = r2.map((v) => v * lam); t = t.map((v) => v * lam);
+  if (t[2] < 0) { r1 = r1.map((v) => -v); r2 = r2.map((v) => -v); t = t.map((v) => -v); }
+  const r3 = [r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]];
+  // R has columns r1 r2 r3 -> C = -Rᵀ t
+  const C = [-(r1[0] * t[0] + r1[1] * t[1] + r1[2] * t[2]), -(r2[0] * t[0] + r2[1] * t[1] + r2[2] * t[2]), -(r3[0] * t[0] + r3[1] * t[1] + r3[2] * t[2])];
+  if (!C.every(Number.isFinite)) return null;
+  return { x: C[0], y: C[1], z: Math.abs(C[2]) };
+}
 function invert3(m) {
   const [a, b, c, d, e, f, g, h, i] = m;
   const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
@@ -1673,7 +1692,18 @@ export function detectReference(img, o = {}) {
  * to table) is estimated from the reference's pixel size and ASSUMED_FOV_DEG (only a ~2–4 % correction,
  * so a ±20 % error in Z changes the result by < 1 %).
  */
-export function fingerWidthMm(ref, a, b, { imageW, imageH, fovDeg = ASSUMED_FOV_DEG } = {}) {
+/**
+ * Finger depth / breadth at the ring seat (cross-section is a flattened oval). Seen obliquely, the silhouette of
+ * an oval of half-breadth a and half-depth b is 2·sqrt(a² + b²·tan²θ) wide (θ = ray angle from the table normal,
+ * across the finger), so a finger off the image centre or under a tilted phone looks WIDER: +2 % at 15°, +5 % at
+ * 22°, +9 % at 30°. On the owner's two iPhone photos of the same hand (finger near the image edge) this was the
+ * 3 % / 1-size difference. Anthropometric breadth/depth of the proximal phalanx ≈ 0.8–0.9; 0.85 is used.
+ */
+export const FINGER_DEPTH_RATIO = 0.85;
+/** ray angle (tan, across the finger axis) at which a frame is still used; beyond it the correction dominates */
+export const MAX_OBLIQUE_TAN = 0.75;
+export function obliqueFactor(tan, k = FINGER_DEPTH_RATIO) { return 1 / Math.sqrt(1 + k * k * tan * tan); }
+export function fingerWidthMm(ref, a, b, { imageW, imageH, fovDeg = ASSUMED_FOV_DEG, axis = null, depthRatio = FINGER_DEPTH_RATIO } = {}) {
   let mmRaw;
   if (ref.kind === 'card' && ref.H) {
     const A = applyH(ref.H, a), B = applyH(ref.H, b);
@@ -1691,7 +1721,28 @@ export function fingerWidthMm(ref, a, b, { imageW, imageH, fovDeg = ASSUMED_FOV_
   const zTable = zRef + hRef;
   const hF = FINGER_EDGE_HEIGHT * mmRaw;
   const corr = clamp((zTable - hF) / (zTable - hRef), 0.85, 1);
-  return { mm: mmRaw * corr, mmRaw, heightCorr: corr, zMm: zTable };
+  // oblique view across the finger (camera position from the card pose)
+  let obliqueTan = null, oblique = 1, viewTan = null, viewDir = null;
+  const Hm = ref.Hpose || ref.H;
+  if (ref.kind === 'card' && ref.cam && Hm && axis && axis.length === 2) {
+    const P = applyH(Hm, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const U0 = applyH(Hm, axis[0]), U1 = applyH(Hm, axis[1]);
+    const ul = hyp(U1.x - U0.x, U1.y - U0.y);
+    const height = ref.cam.z - hF * 0.5;
+    if (ul > 1 && height > 20) {
+      const ux = (U1.x - U0.x) / ul, uy = (U1.y - U0.y) / ul;
+      const vx = P.x - ref.cam.x, vy = P.y - ref.cam.y;
+      obliqueTan = Math.abs(-vx * uy + vy * ux) / height;
+      oblique = obliqueFactor(Math.min(obliqueTan, 1.2), depthRatio);
+      viewTan = hyp(vx, vy) / height;
+      // where the camera is, seen from the finger, in IMAGE directions (for "move the phone left" hints):
+      // the image of the point on the table right below the camera
+      const Hi = invert3(Hm);
+      const nad = Hi && applyH(Hi, { x: ref.cam.x, y: ref.cam.y });
+      if (nad && Number.isFinite(nad.x)) viewDir = Math.atan2(nad.y - (a.y + b.y) / 2, nad.x - (a.x + b.x) / 2);
+    }
+  }
+  return { mm: mmRaw * corr * oblique, mmRaw, mmFlat: mmRaw * corr, heightCorr: corr, zMm: zTable, obliqueTan, oblique, viewTan, viewDir };
 }
 
 /* ======================================================================================= width -> size */
@@ -1787,7 +1838,10 @@ export function measureFingerProfile(source, W, H, pose, o) {
   const prior = pose.debug?.priorPx || pose.widthPx;
   if (!(L2D > 0.25 * prior) || !(prior > 4)) return null;
   const u = [d[0] / L2D, d[1] / L2D];
-  const target = o.fine === false ? 40 : 64, rows = o.fine === false ? 7 : 13;
+  // 64 working px across the finger in BOTH modes: on rendered fingers with shaded sides the strip resampled to
+  // ~40 px (the old live setting) found the edges 5–7 % inside the true silhouette (test: synthetic 3D scenes,
+  // 2026-12-10); 56–64 px is unbiased (±1 %). Live keeps fewer scan lines for speed.
+  const target = 64, rows = o.fine === false ? 9 : 13;
   const station = (t, pr = prior) => {
     const C = { x: A.x + d[0] * t, y: A.y + d[1] * t };
     const m = o.measureWidth(o.workCanvas, source, W, H, C, u, pr, L2D, target, rows, false);
@@ -1865,9 +1919,11 @@ export function analyzeFrame({ imageData, source, pose, ref, finger = 'ring', me
   if (!checks.edges) { out.reason = out.fingerCut ? 'finger-cut' : 'no-edges'; return out; }
   if (!checks.level) { out.reason = 'not-level'; return out; }
   if (!checks.flat) { out.reason = 'not-flat'; return out; }
-  const fw = fingerWidthMm(r, seatPts.a, seatPts.b, { imageW: W, imageH: H });
+  const fdef = FINGERS[finger] || FINGERS.ring;
+  const axis = pose.landmarks ? [pose.landmarks[fdef.mcp], pose.landmarks[fdef.pip]] : null;
+  const fw = fingerWidthMm(r, seatPts.a, seatPts.b, { imageW: W, imageH: H, axis });
   let knMm = null;
-  if (prof?.knuckle) knMm = fingerWidthMm(r, prof.knuckle.a, prof.knuckle.b, { imageW: W, imageH: H }).mm;
+  if (prof?.knuckle) knMm = fingerWidthMm(r, prof.knuckle.a, prof.knuckle.b, { imageW: W, imageH: H, axis }).mm;
   const pxPerMm = 1 / r.mmPerPx;
   const edgeRel = Math.sqrt((0.6 / seatPx) ** 2 + seatPts.spreadRel ** 2); // ~0.6 px edge noise per side pair
   const sigmaRel = Math.sqrt(edgeRel ** 2 + r.quality.relErr ** 2 + 0.01 ** 2); // 1 %: height-correction / FOV assumption
@@ -1890,7 +1946,7 @@ export function analyzeFrame({ imageData, source, pose, ref, finger = 'ring', me
   const est = estimateRingSize({ widthMm: fw.mm, knuckleMm: knMm, finger, sigmaRel });
   out.ok = true;
   out.sample = {
-    circumferenceMm: est.circumferenceMm, widthMm: fw.mm, widthPx: seatPx, knuckleMm: knMm, mmPerPx: r.mmPerPx, pxPerMm,
+    circumferenceMm: est.circumferenceMm, widthMm: fw.mm, widthFlatMm: fw.mmFlat, obliqueTan: fw.obliqueTan, viewTan: fw.viewTan, viewDir: fw.viewDir, camMm: r.cam || null, widthPx: seatPx, knuckleMm: knMm, mmPerPx: r.mmPerPx, pxPerMm,
     sigmaRel, tiltDeg: r.tiltDeg, heightCorr: fw.heightCorr, refCenter: r.center, refSizePx: 1 / r.mmPerPx, fingerCenter: { x: (seatPts.a.x + seatPts.b.x) / 2, y: (seatPts.a.y + seatPts.b.y) / 2 },
     refQuality: clamp(r.quality.coverage * 1.1, 0, 1) * clamp(r.quality.inlierFrac * 1.15, 0, 1) * (r.palmOdd ? 0.6 : 1),
     flatNz: nz, palmMm: r.palmMm ?? null,
@@ -2007,6 +2063,63 @@ export const LIVE_RULE = { minSamples: 8, consistentRel: 0.03, maxSamples: 14, s
  * maxSamples / maxMs cap the time; the 20 s / 45 s deadlines of the flow still apply on top.
  */
 export const LIVE_RULE_V2 = { mode: 'v2', minSamples: 10, consistentRel: 0.035, stableK: 4, stableMm: 0.3, maxSamples: 24, maxMs: 15000, maxTiltDeg: 24, slowAfterMs: 12000, slowMin: 6 };
+/**
+ * Scan rule (2026-12): the customer first lays the card beside the hand, then moves the phone slowly over the
+ * hand. Every frame sees the finger from another angle; each is corrected for its own oblique view, and the
+ * spread of view angles also measures how flat this finger's cross-section is (see summarizeScan). Done when
+ * the views cover the finger (straight above + at least two sides) and the running median has settled.
+ */
+export const SCAN_RULE = { mode: 'scan', minSamples: 16, consistentRel: 0.045, stableK: 4, stableMm: 0.3, maxSamples: 42, maxMs: 28000, maxTiltDeg: 32, slowAfterMs: 22000, slowMin: 8, centerTan: 0.2, centerMin: 3, sideMin: 2, sidesNeeded: 2, maxObliqueTan: MAX_OBLIQUE_TAN };
+/** view sector of a sample: 'center' (camera roughly above the finger) or the image side the camera is on */
+export function viewSector(sm, rule = SCAN_RULE) {
+  if (!Number.isFinite(sm?.viewTan)) return null;
+  if (sm.viewTan < rule.centerTan) return 'center';
+  if (!Number.isFinite(sm.viewDir)) return null;
+  const a = sm.viewDir, c = Math.cos(a), s2 = Math.sin(a);
+  return Math.abs(c) >= Math.abs(s2) ? (c < 0 ? 'left' : 'right') : (s2 < 0 ? 'up' : 'down');
+}
+export function scanCoverage(samples, rule = SCAN_RULE) {
+  const cnt = { center: 0, left: 0, right: 0, up: 0, down: 0 };
+  for (const x of samples) { const k = viewSector(x, rule); if (k) cnt[k]++; }
+  const sides = ['left', 'right', 'up', 'down'].filter((k) => cnt[k] >= rule.sideMin);
+  const centerOk = cnt.center >= rule.centerMin;
+  const frac = (Math.min(1, cnt.center / rule.centerMin) + Math.min(rule.sidesNeeded, sides.length) + (sides.length < rule.sidesNeeded ? Math.min(1, Math.max(...['left', 'right', 'up', 'down'].filter((k) => !sides.includes(k)).map((k) => cnt[k] / rule.sideMin))) * 0.5 : 0)) / (1 + rule.sidesNeeded);
+  // the next view to ask for: above the finger first, then left / right (across the finger: they measure its depth)
+  let next = null;
+  if (!centerOk) next = 'center';
+  else if (sides.length < rule.sidesNeeded) next = ['left', 'right', 'up', 'down'].filter((k) => !sides.includes(k)).sort((p, q) => (cnt[q] - cnt[p]) || (['left', 'right', 'up', 'down'].indexOf(p) - ['left', 'right', 'up', 'down'].indexOf(q)))[0];
+  return { cnt, sides, centerOk, ok: centerOk && sides.length >= rule.sidesNeeded, frac: clamp(frac, 0, 1), next };
+}
+/**
+ * Scan result: the per-frame widths were corrected with the anthropometric depth ratio; with views from several
+ * angles the ratio of THIS finger can be fitted (flat width² = breadth² + depth²·tan²θ, weighted least squares)
+ * and is blended half-and-half with the prior (the fit is noisy with few, similar views).
+ */
+export function fitDepthRatio(samples) {
+  const v = samples.filter((x) => Number.isFinite(x.obliqueTan) && Number.isFinite(x.widthFlatMm));
+  if (v.length < 10) return null;
+  const X = v.map((x) => x.obliqueTan ** 2), Y = v.map((x) => x.widthFlatMm ** 2);
+  const span = Math.max(...X) - Math.min(...X);
+  if (span < 0.06) return null;
+  const n = X.length, mx = X.reduce((a, b) => a + b, 0) / n, my = Y.reduce((a, b) => a + b, 0) / n;
+  let sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) { sxx += (X[i] - mx) ** 2; sxy += (X[i] - mx) * (Y[i] - my); }
+  const B = sxy / sxx, A = my - B * mx;
+  if (!(A > 0)) return null;
+  const k = Math.sqrt(Math.max(0, B) / A);
+  return { k, kUsed: clamp(0.5 * clamp(k, 0.55, 1.05) + 0.5 * FINGER_DEPTH_RATIO, 0.6, 1.0), span, n };
+}
+export function summarizeScan(samples, finger = 'ring', extra = {}) {
+  if (!samples.length) return null;
+  const fit = fitDepthRatio(samples);
+  const k = fit ? fit.kUsed : FINGER_DEPTH_RATIO;
+  const adj = samples.map((x) => (Number.isFinite(x.obliqueTan) && Number.isFinite(x.widthFlatMm)
+    ? { ...x, widthMm: x.widthFlatMm * obliqueFactor(Math.min(x.obliqueTan, 1.2), k) } : x));
+  const r = summarize(adj, finger, { ...extra, central: 'width' });
+  if (r) { r.depthRatio = k; r.depthFit = fit; r.coverage = scanCoverage(samples).cnt; r.scan = true; }
+  return r;
+}
+
 /** Within-session consistency (same hand, same reference => same palm size in mm and same finger/palm ratio). */
 export const CROSS_CHECK = { palmRel: 0.06, ratioRel: 0.08, widthMadK: 3, widthMinRel: 0.025, minN: 5 };
 
@@ -2052,7 +2165,8 @@ export function createSizer(o = {}) {
   const ref = REFERENCES[o.refId] || REFERENCES['try-1'];
   const finger = o.finger || 'ring';
   const v2 = !(o.rule && o.rule.mode === 'legacy');
-  const rule = { ...(v2 ? LIVE_RULE_V2 : LIVE_RULE), ...(o.rule || {}) };
+  const scan = !!(o.rule && o.rule.mode === 'scan');
+  const rule = { ...(scan ? SCAN_RULE : v2 ? LIVE_RULE_V2 : LIVE_RULE), ...(o.rule || {}) };
   let medHist = [], stableInfo = '';
   const target = o.targetSamples || rule.minSamples;
   const wc = o.workCanvas || (o.createWorkCanvas ? o.createWorkCanvas() : null);
@@ -2083,6 +2197,12 @@ export function createSizer(o = {}) {
     return al.length >= Math.min(rule.minSamples, Math.max(3, kept.length * 0.5)) ? al : kept;
   }
   function finalize() {
+    if (scan) {
+      const keep = crossCheck(samples);
+      const r = summarizeScan(keep.length >= 3 ? keep : samples, finger, { rawN: samples.length });
+      if (r) r.stable = stableInfo;
+      return r;
+    }
     if (v2) {
       const keep = pool();
       const r = summarize(keep.length >= 3 ? keep : samples, finger, { rawN: samples.length, central: 'width' });
@@ -2112,6 +2232,8 @@ export function createSizer(o = {}) {
       // v2: a very oblique reference estimate (> maxTiltDeg) is more often a wrong corner / ellipse than a real
       // view, and those frames produced the ±10-size outliers of the repeatability test: not a sample
       if (v2 && an.ok && an.sample.tiltDeg > rule.maxTiltDeg) { an.ok = false; an.reason = 'not-level'; an.checks.level = false; }
+      // scan: a finger seen from too far to the side (correction > ~25 %) is not used
+      if (scan && an.ok && an.sample.obliqueTan > rule.maxObliqueTan) { an.ok = false; an.reason = 'oblique'; }
       if (an.ok) {
         const sm = an.sample;
         if (fit) { sm.fitScore = fit.score; sm.fitHand = fit.hand.state; sm.fitRef = fit.ref.state; sm.handScale = fit.hand.scale ?? null; }
@@ -2128,7 +2250,21 @@ export function createSizer(o = {}) {
       counts[key] = (counts[key] || 0) + 1;
       const n = samples.length;
       let done;
-      if (v2) {
+      let cover = null;
+      if (scan) {
+        const P = crossCheck(samples);
+        if (an.ok && !moving && P.length) {
+          medHist.push(median(P.map((x) => x.widthMm)));
+          if (medHist.length > 12) medHist.shift();
+        }
+        const lastK = medHist.slice(-rule.stableK);
+        const settle = lastK.length >= rule.stableK ? Math.max(...lastK) - Math.min(...lastK) : Infinity;
+        stableInfo = Number.isFinite(settle) ? `medyan oynaması ${settle.toFixed(2)} mm` : '';
+        cover = scanCoverage(P, rule);
+        const stable = cover.ok && P.length >= rule.minSamples && settle <= rule.stableMm && spreadRel(P) <= rule.consistentRel;
+        const capped = n >= rule.maxSamples || (cover.ok && firstSampleT != null && t - firstSampleT >= rule.maxMs && P.length >= rule.slowMin);
+        done = !result && (stable || capped);
+      } else if (v2) {
         const P = pool();
         if (an.ok && !moving && P.length) {
           medHist.push(median(P.map((x) => x.widthMm)));
@@ -2146,8 +2282,8 @@ export function createSizer(o = {}) {
         done = !result && (consistent || n >= rule.maxSamples || slow);
       }
       if (done) result = finalize();
-      const progress = Math.min(1, n / rule.minSamples);
-      return { status: status(an, moving), analysis: an, fit, progress, done: !!result, result, frames, n, target: rule.minSamples };
+      const progress = scan && cover ? Math.min(result ? 1 : 0.99, 0.5 * Math.min(1, n / rule.minSamples) + 0.5 * cover.frac) : Math.min(1, n / rule.minSamples);
+      return { status: status(an, moving), analysis: an, fit, progress, done: !!result, result, frames, n, target: rule.minSamples, cover };
     },
     /** timeout path: a result from what was collected (lower confidence, wider range), or null */
     finishEarly(min = 3) {
@@ -2393,7 +2529,9 @@ export const CARD_RADIUS_MM = 3.18;
  *  sizes between sessions. Portrait: card upright (long side along the fingers); landscape: card lying. */
 const TPL_SLOTS = {
   // beside the thumb, left of the index finger (where customers put it naturally), clear of the fingers
-  portrait: { card: { cx: -82, cy: -142, w: 53.98, h: 85.6 }, coin: { cx: -72, cy: -118 } },
+  // scan (2026-12): ahead of the fingertips, ~3 cm clear of them (the hand mask reaches ~2 cm past the
+  // fingertip landmarks); in portrait this leaves room to move the phone sideways while hand + card stay in view
+  portrait: { card: { cx: 12, cy: -246, w: 85.6, h: 53.98 }, coin: { cx: 14, cy: -230 } },
   landscape: { card: { cx: -100, cy: -128, w: 85.6, h: 53.98 }, coin: { cx: -74, cy: -118 } },
 };
 /** Fractions of the frame kept free: top (chips), bottom (message), sides. */
