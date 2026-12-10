@@ -10,8 +10,8 @@
 //   els: { modal, hud, guide, video, photo, stage }
 // }
 
-import * as Sizing from './sizing.js?v=202612081352';
-import { fmt } from './sizes.js?v=202612081352';
+import * as Sizing from './sizing.js?v=202612102329';
+import { fmt } from './sizes.js?v=202612102329';
 
 const LS_KEY = 'yuzuk-deneme-ref';
 const LS_SIDE = 'yuzuk-deneme-el';   // placement template: 'right' | 'left' hand
@@ -21,6 +21,17 @@ const LS_SIDE = 'yuzuk-deneme-el';   // placement template: 'right' | 'left' han
 const LIVE_TIMEOUT_MS = 45000;
 const SOFT_DEADLINE_MS = 20000;
 const SOFT_MIN_SAMPLES = 3;
+// Scan (2026-12): card first, then the phone moves slowly over the hand; more frames, more time
+const SCAN_TIMEOUT_MS = 60000;
+const SCAN_SOFT_MS = 42000;
+const SCAN_SOFT_MIN = 8;
+const SCAN_DIR_TEXT = {
+  center: 'Telefonu yüzük parmağınızın tam üstüne getirin',
+  left: 'Telefonu yavaşça sola kaydırın',
+  right: 'Telefonu yavaşça sağa kaydırın',
+  up: 'Telefonu yavaşça yukarı, karta doğru kaydırın',
+  down: 'Telefonu yavaşça aşağı, bileğinize doğru kaydırın',
+};
 const FRAME_GAP_MS = 90;          // minimum gap between analysed frames (adaptive: ≥ 1.2 × last analysis time)
 // reference-only detection while no hand is in view: throttled, on a downscaled frame, so the customer
 // gets "Referans bulundu" before the hand step without slowing the try-on loop on phones
@@ -116,7 +127,8 @@ const HUD_TEXT = {
   'no-hand': 'El görünmüyor: elinizi referansın yanına düz koyun',
   'ref-size': 'Bulunan nesnenin boyutu uyuşmuyor: doğru referans mı?',
   'ref-shape': 'Kartın 4 köşesi görünsün; telefonu daha dik tutun',
-  'hand-on-card': 'Kart elinizin altında: kartı elinizin yanına koyun',
+  'hand-on-card': 'Kart parmaklarınıza çok yakın: kartı parmak uçlarınızdan 3 cm öteye koyun',
+  oblique: 'Telefonu yüzük parmağınızın üstüne doğru getirin',
   'no-edges': 'Parmak kenarı net değil: parmakları açın, açık renk zemin kullanın',
   'finger-cut': 'Parmak görüntünün kenarında: elinizi ortaya alın',
   'not-flat': 'Elinizi zemine düz koyun, parmaklarınızı uzatın',
@@ -212,6 +224,8 @@ export function createSizingFlow(host) {
     const ref = Sizing.REFERENCES[id];
     modal.dataset.refKind = ref.kind;
     $('#sz-ref-instr').textContent = ref.kind === 'card' ? 'Kartı' : `${ref.label} parasını`;
+    const li1 = modal.querySelectorAll('.sz-step[data-step="guide"] .sz-steps li')[1];
+    if (li1) li1.innerHTML = `<span id="sz-ref-instr">${ref.kind === 'card' ? 'Kartı' : `${ref.label} parasını`}</span> parmak uçlarınızın yaklaşık 3 cm ötesine, zemine düz koyun; parmaklarınız ona değmesin.`;
     if (save) { try { localStorage.setItem(LS_KEY, id); } catch { /* ignore */ } }
     renderExample?.();
   }
@@ -264,8 +278,8 @@ export function createSizingFlow(host) {
     exampleBox.querySelector('.sz-i-ex-pic').innerHTML = exampleSVG();
     const ref = Sizing.REFERENCES[refId];
     exampleBox.querySelector('.sz-i-ex-note').textContent = ref.kind === 'card'
-      ? 'Elinizi düz bir zemine koyun, kartı yanına bırakın. Ekrandaki el şablonu elinizi kendiliğinden bulur; sadece eliniz ve kart görünsün.'
-      : `Elinizi düz bir zemine koyun, ${ref.label} parasını yanına bırakın. Ekrandaki el şablonu elinizi kendiliğinden bulur; sadece eliniz ve para görünsün.`;
+      ? 'Önce kartı parmak uçlarınızın önüne koyun, sonra telefonu elinizin üzerinde yavaşça gezdirerek tarayın. Kart ve eliniz hep görünsün.'
+      : `Önce ${ref.label} parasını parmak uçlarınızın önüne koyun, sonra telefonu elinizin üzerinde yavaşça gezdirerek tarayın.`;
   }
   function setSide(side, save = true) {
     if (side !== 'left' && side !== 'right') return;
@@ -282,7 +296,7 @@ export function createSizingFlow(host) {
   if (illus) {
     exampleBox = document.createElement('div');
     exampleBox.className = 'sz-i-ex';
-    exampleBox.innerHTML = '<div class="sz-i-ex-pic"></div><div class="sz-i-ex-side"><p class="sz-i-ex-title">Fotoğrafı böyle çekin</p><p class="sz-i-ex-note"></p>'
+    exampleBox.innerHTML = '<div class="sz-i-ex-pic"></div><div class="sz-i-ex-side"><p class="sz-i-ex-title">Böyle yerleştirin</p><p class="sz-i-ex-note"></p>'
       + '<div class="sz-i-seg" role="group" aria-label="Hangi el"><button type="button" data-side="left">Sol el</button><button type="button" data-side="right">Sağ el</button></div></div>';
     illus.replaceWith(exampleBox);
     sideSeg = exampleBox.querySelector('.sz-i-seg');
@@ -290,7 +304,7 @@ export function createSizingFlow(host) {
     // the instruction list follows the template
     const lis = modal.querySelectorAll('.sz-step[data-step="guide"] .sz-steps li');
     if (lis[0]) lis[0].textContent = 'Elinizi aydınlık, açık renkli düz bir zemine (örneğin beyaz kâğıt) koyun; parmaklarınızı hafifçe açın.';
-    if (lis[2]) lis[2].textContent = 'Telefonu tam üstten tutun ve birkaç saniye sabit bekleyin; şablon elinizin üstüne kendisi oturur (yaklaşık 25–35 cm).';
+    if (lis[2]) lis[2].textContent = 'Kamerayı açın: kart bulununca telefonu elinizin üzerinde 25–35 cm yükseklikte yavaşça sola, sağa ve yukarı gezdirin. Ekrandaki ok nereye gideceğinizi gösterir; tarama dolunca ölçü çıkar.';
   }
   // HUD: hand-side switch next to the chips
   {
@@ -578,6 +592,17 @@ export function createSizingFlow(host) {
       ctx.restore();
     } else if (L) ctx.drawImage(templateLayer(L, tplStates(fit), s), 0, 0);
     if (o) drawAnalysis(ctx, o.an, o.ds || 1, s, fit);
+    // scan: arrow from the measured finger towards where the phone should move next
+    const fg = o?.an?.overlay?.finger;
+    if (o?.scanDir && fg) {
+      const c = { x: (fg.a.x + fg.b.x) / 2, y: (fg.a.y + fg.b.y) / 2 };
+      const len = Math.min(guide.width, guide.height) * 0.22;
+      const D = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[o.scanDir];
+      // the stage may be mirrored by CSS: "left" on screen is +x in source pixels then
+      const mx = host.state.mirrored ? -1 : 1;
+      if (D) arrow(ctx, c, { x: c.x + D[0] * mx * len, y: c.y + D[1] * len }, s, '#EAD49C');
+      else if (o.scanDir === 'center') arrow(ctx, { x: guide.width / 2, y: guide.height / 2 }, c, s, '#EAD49C');
+    }
     if (L && fit && !fx && o?.an?.landmarks) {
       // hand far from its place: arrow from the palm centre to the template's palm centre
       const h = fit.hand;
@@ -588,7 +613,7 @@ export function createSizingFlow(host) {
   }
   /** keep the old entry point: draw an analysis (null = template only) */
   function drawGuide(an, ds = 1, fit = null, opts = {}) {
-    lastOverlay = an ? { an, ds, fit, skeleton: !!opts.skeleton } : (fit ? { an: null, ds, fit } : null);
+    lastOverlay = an ? { an, ds, fit, skeleton: !!opts.skeleton, scanDir: opts.scanDir || null } : (fit ? { an: null, ds, fit } : null);
     paintGuide();
   }
 
@@ -722,6 +747,24 @@ export function createSizingFlow(host) {
     let msg;
     const HARD = { 'hand-on-card': 1, 'ref-size': 1, 'ref-shape': 1 };
     const th = templateHint(st);
+    const sc = st.scan;
+    if (sc && !st.modelLoading) {
+      msg = scanMessage(st, sc, HARD);
+      // a hint stays at least ~1.2 s on screen: single frames that miss the card must not make it flicker
+      const tNow = performance.now();
+      if (hudMsg.dataset.msg && msg !== hudMsg.dataset.msg && !st.note && tNow - (hudMsg._t || 0) < 1200) msg = hudMsg.dataset.msg;
+      else if (msg !== hudMsg.dataset.msg) hudMsg._t = tNow;
+      const pct = Math.round(Math.min(1, sc.progress || 0) * 100);
+      const count = sc.phase === 'scan' ? `%${pct}` : '1/2';
+      if (hudMsg.dataset.msg !== msg || hudMsg.dataset.count !== count) {
+        hudMsg.dataset.msg = msg; hudMsg.dataset.count = count;
+        hudMsg.textContent = msg;
+        const c = document.createElement('span'); c.className = 'sz-i-count'; c.textContent = count; hudMsg.append(c);
+      }
+      hudBar.style.width = `${sc.phase === 'scan' ? pct : 0}%`;
+      renderDiag();
+      return;
+    }
     if (st.modelLoading) msg = st.ref ? 'Referans bulundu. El modeli yükleniyor…' : 'El modeli yükleniyor…';
     else if (st.note) msg = st.note;
     else if (!st.hand) msg = st.ref ? refFoundHint() : (st.tip || placeHint());
@@ -745,6 +788,33 @@ export function createSizingFlow(host) {
     }
     hudBar.style.width = `${Math.round(Math.min(1, n / Math.max(1, target)) * 100)}%`;
     renderDiag();
+  }
+
+  /** scan HUD text: step 1 places the card, step 2 guides the phone over the hand */
+  function scanMessage(st, sc, HARD) {
+    if (st.note) return st.note;
+    if (st.blocker && HARD[st.blocker]) return blockerText(st);
+    const mirror = host.state.mirrored;
+    const dirText = (d) => SCAN_DIR_TEXT[mirror && (d === 'left' || d === 'right') ? (d === 'left' ? 'right' : 'left') : d];
+    if (sc.phase === 'card') {
+      if (!st.hand && !st.ref) return '1. adım: Kartı parmak uçlarınızın 3 cm ötesine koyun, eliniz ve kart görünsün';
+      if (!st.ref) return st.tip || '1. adım: Kart görünmüyor. Kartın dört köşesi de görünsün';
+      if (!st.hand) return '1. adım: Kart bulundu ✓ Elinizi kartın altına, düz koyun';
+      if (st.blocker) return blockerText(st) || '1. adım: Bekleniyor…';
+      return '1. adım: Sabit tutun…';
+    }
+    // step 2: scanning
+    if (!st.hand) return 'Eliniz görünmüyor: elinizi ve kartı görüntüde tutun';
+    if (st.blocker === 'no-ref') return 'Kart görüntüden çıktı: kart da görünsün, biraz uzaklaşın';
+    if (st.blocker === 'not-level') return 'Telefonu biraz daha düz tutun';
+    if (st.blocker === 'oblique') return dirText('center');
+    if (st.blocker === 'finger-cut') return 'Parmak kenarda kaldı: elinizi görüntünün ortasına alın';
+    if (st.blocker === 'moving') return 'Biraz daha yavaş gezdirin…';
+    const dh = distanceHint(st);
+    if (dh) return dh;
+    if (sc.cover?.ok) return 'Harika, son kareler… yavaşça devam edin';
+    if (sc.cover?.next) return dirText(sc.cover.next);
+    return 'Telefonu elinizin üzerinde yavaşça gezdirin';
   }
 
   /* ---------------------------------------------------------------- diagnostics */
@@ -800,9 +870,9 @@ export function createSizingFlow(host) {
 
   /* ---------------------------------------------------------------- live */
   let lastRun = null;     // the last finished / failed run (diagnostics)
-  function makeSizer(withLayout = true) {
+  function makeSizer(withLayout = true, scan = false) {
     const tm = host.trackerModule();
-    return Sizing.createSizer({ refId, finger: host.state.finger, measureWidth: tm?.measureWidth, createWorkCanvas: tm?.createWorkCanvas, layout: withLayout ? layoutNow() : null });
+    return Sizing.createSizer({ refId, finger: host.state.finger, measureWidth: tm?.measureWidth, createWorkCanvas: tm?.createWorkCanvas, layout: withLayout ? layoutNow() : null, rule: scan ? { mode: 'scan' } : undefined });
   }
   function grab(src, w, h) {
     if (!workCanvas) {
@@ -820,7 +890,7 @@ export function createSizingFlow(host) {
     closeModal();
     result = null;
     // the clock starts with the first camera frame (not while the permission prompt is up)
-    active = { kind: 'live', sizer: makeSizer(), started: 0, busy: false, last: 0, reasons: {}, frames: 0, refLast: 0, refSeenAt: 0, altLast: 0, altSeen: false, lastMs: 0, wrongSide: 0, noteUntil: 0, note: null };
+    active = { kind: 'live', scan: true, phase: 'card', okStreak: 0, cover: null, progress: 0, sizer: makeSizer(true, true), started: 0, busy: false, last: 0, reasons: {}, frames: 0, refLast: 0, refSeenAt: 0, altLast: 0, altSeen: false, lastMs: 0, wrongSide: 0, noteUntil: 0, note: null };
     const me = active;
     host.setActive(true);
     hud.hidden = false;
@@ -851,8 +921,9 @@ export function createSizingFlow(host) {
       paintGuide();
     } else if (tplKey !== `${st.srcW}x${st.srcH}|${handSide}|${refId}|${st.finger}`) { layoutNow(); paintGuide(); }
     const el = now - a.started;
-    if (el > SOFT_DEADLINE_MS && a.sizer.samples.length >= SOFT_MIN_SAMPLES) { const r = a.sizer.finishEarly(SOFT_MIN_SAMPLES); if (r) { finish(r); return; } }
-    if (el > LIVE_TIMEOUT_MS) {
+    const softMs = a.scan ? SCAN_SOFT_MS : SOFT_DEADLINE_MS, softMin = a.scan ? SCAN_SOFT_MIN : SOFT_MIN_SAMPLES;
+    if (el > softMs && a.sizer.samples.length >= softMin) { const r = a.sizer.finishEarly(softMin); if (r) { finish(r); return; } }
+    if (el > (a.scan ? SCAN_TIMEOUT_MS : LIVE_TIMEOUT_MS)) {
       const r = a.sizer.finishEarly(Sizing.LIVE_TIMING?.timeoutMin ?? 2);
       if (r) finish(r); else fail(topReason(a.reasons) || 'timeout', true);
       return;
@@ -885,8 +956,17 @@ export function createSizingFlow(host) {
         a.note = `Şablon ${handSide === 'right' ? 'sağ' : 'sol'} elinize göre çevrildi`;
         a.noteUntil = now + 2500;
       }
-      drawGuide(r.analysis, 1, r.fit);
-      hudUpdate({ ...s2, tip: s2.ref ? null : refTip(now), note: now < a.noteUntil ? a.note : null }, r.n, r.target);
+      if (a.scan) {
+        // step 1: card + hand found together on a few frames -> step 2: scanning
+        if (a.phase === 'card') {
+          a.okStreak = s2.ref && s2.hand && s2.edges ? a.okStreak + 1 : 0;
+          if (a.okStreak >= 2) { a.phase = 'scan'; a.note = 'Kart bulundu ✓ Şimdi telefonu elinizin üzerinde yavaşça gezdirin'; a.noteUntil = now + 2200; }
+        }
+        a.cover = r.cover || a.cover;
+        a.progress = Math.max(a.progress * 0.98, r.progress || 0);
+      }
+      drawGuide(r.analysis, 1, r.fit, a.scan && a.phase === 'scan' && r.cover?.next ? { scanDir: r.cover.next } : {});
+      hudUpdate({ ...s2, tip: s2.ref ? null : refTip(now), note: now < a.noteUntil ? a.note : null, scan: a.scan ? { phase: a.phase, cover: a.cover, progress: a.progress } : null }, r.n, r.target);
       if (r.done && r.result) finish(r.result);
     } catch (e) {
       console.warn('sizing', e);
@@ -1113,7 +1193,7 @@ export function createSizingFlow(host) {
       ['Avrupa (EU) / ABD (US)', `${res.eu} / ${fmt(res.us, res.us % 1 ? 1 : 0)}`],
       ['Parmak genişliği', `${fmt(res.widthMm, 1)} mm · ${FINGER_LABEL[res.finger] || ''}`],
       ['Referans', ref.kind === 'card' ? 'Banka / kimlik kartı' : ref.label],
-      ['Ölçüm', `${res.n > 1 ? `${res.n} kare` : 'Tek fotoğraf'} · ${fmt(res.pxPerMm, 1)} px/mm`],
+      ['Ölçüm', `${res.scan ? `Tarama, ${res.n} kare` : res.n > 1 ? `${res.n} kare` : 'Tek fotoğraf'} · ${fmt(res.pxPerMm, 1)} px/mm`],
     ];
     if (res.clamped) rows.push(['Not', 'Sonuç ölçü tablosunun sınırında']);
     const dl = $('#sz-details');
@@ -1171,7 +1251,7 @@ export function createSizingFlow(host) {
       }
       cmp.hidden = false;
     }
-    if (Number.isFinite(res.tiltDeg) && res.tiltDeg > 8) {
+    if (!res.scan && Number.isFinite(res.tiltDeg) && res.tiltDeg > 8) {
       const t = document.createElement('p');
       t.style.margin = cmp.hidden ? '0' : '8px 0 0';
       t.textContent = `Telefon zemine göre ${Math.round(res.tiltDeg)}° eğik tutulmuş. Bu eğim sonucu 1–2 numara kaydırabilir: telefonu masaya paralel tutup bir kez daha ölçerseniz sonuç daha güvenilir olur.`;
