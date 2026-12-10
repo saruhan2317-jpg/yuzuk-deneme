@@ -6,19 +6,19 @@
 import {
   SIZE_TABLE, SIZE_MIN, SIZE_MAX, DEFAULT_DIAMETER_MM,
   sizeToDiameterMm, sizeToCircumferenceMm, diameterToSize, fingerDiameterFor, clampSize, fmt,
-} from './sizes.js?v=202612102329';
-import { attachLensSeg, initButtons, setLoading } from './ui-glass.js?v=202612102329';
-import { initNav } from './ui-nav.js?v=202612102329';
-import { createRingCarousel } from './ui-carousel.js?v=202612102329';
-import { initHalftoneFooter } from './ui-footer.js?v=202612102329';
-import { createSizingFlow } from './ui-sizing.js?v=202612102329';
+} from './sizes.js?v=202612110035';
+import { attachLensSeg, initButtons, setLoading } from './ui-glass.js?v=202612110035';
+import { initNav } from './ui-nav.js?v=202612110035';
+import { createRingCarousel } from './ui-carousel.js?v=202612110035';
+import { initHalftoneFooter } from './ui-footer.js?v=202612110035';
+import { createSizingFlow } from './ui-sizing.js?v=202612110035';
 
 /* ------------------------------------------------------------------ config */
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 const stubParam = params.get('stub');
 const isStubbed = (name) => stubParam !== null && (stubParam === '' || stubParam.split(',').includes(name));
-const moduleUrl = (name) => (isStubbed(name) ? `../test/c_stub_${name}.js` : `./${name}.js?v=202612102329`);
+const moduleUrl = (name) => (isStubbed(name) ? `../test/c_stub_${name}.js` : `./${name}.js?v=202612110035`);
 
 const MAX_PHOTO_PX = 1600;
 const HINT_DEBOUNCE_MS = 600;
@@ -378,8 +378,9 @@ function setCategory(id) {
   const changed = state.category !== id;
   state.category = id;
   for (const b of $$('.cat-chip', el.catList)) b.setAttribute('aria-pressed', String((b.dataset.cat || null) === id));
-  // predictable: a new category starts at its first ring and tries it on; re-tapping the chip changes nothing
-  if (changed) applyFilters(true);
+  // predictable: a new category starts at its first ring and tries it on; "Tümü" keeps the ring you are on
+  // (it is in the full list), so the carousel does not jump; re-tapping a chip changes nothing
+  if (changed) applyFilters(id !== null);
 }
 /** @param {boolean} startAtFirst  category change: show the category from its first ring and select it */
 function applyFilters(startAtFirst = false) {
@@ -1310,7 +1311,7 @@ function revealStage() {
 async function initCustom() {
   if (!scene || !carousel) return;
   try {
-    const m = await import('./ui-custom.js?v=202612102329');
+    const m = await import('./ui-custom.js?v=202612110035');
     customFlow = m.createCustomFlow({
       state,
       setCustomRings,

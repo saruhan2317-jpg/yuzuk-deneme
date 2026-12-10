@@ -714,6 +714,9 @@ svg { width: 20px; height: 20px; flex: none; }
 }
 .cat-chips::-webkit-scrollbar { display: none; }
 .cat-chips[hidden] { display: none; }
+/* the buttons next to the 3D carousel paint and take taps above its cards (WebKit hit-tests 3D layers on top) */
+.cat-chips, .cu-entry, .rc-ctrl, .grid-bar { position: relative; z-index: 2; }
+.rc { isolation: isolate; }
 .cat-chip {
   flex: none; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 0; cursor: pointer;
   background: rgba(var(--ink-rgb), .55); color: var(--text-dim); font: inherit; font-size: .84rem; white-space: nowrap;
