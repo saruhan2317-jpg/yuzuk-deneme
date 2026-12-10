@@ -163,9 +163,13 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
   // rubber band: follow the finger for one card, then resist so a long drag does not race through the list
   const band = (r) => { const a = Math.abs(r); return Math.sign(r) * (a <= 1 ? a : 1 + (a - 1) * 0.35); };
 
+  const inStage = (x, y) => { const r = root.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
   root.addEventListener('pointerdown', (e) => {
     if ((e.pointerType === 'mouse' && e.button !== 0) || !n() || g) return;
     if (e.target.closest?.('.rc-empty')) return;
+    // only a touch that really starts on the carousel stage: in WebKit (iPhone Safari) taps on the buttons right
+    // above / below it (category chips, "Kendi yüzüğünü yükle") could be routed to the 3D cards and move the carousel
+    if (!inStage(e.clientX, e.clientY) || e.target.closest?.('button, a, input, label, select') && !e.target.closest('.ring-card')) return;
     g = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, sp: pos, dir: null, track: [{ x: e.clientX, t: e.timeStamp }] };
   });
   root.addEventListener('pointermove', (e) => {
@@ -211,6 +215,7 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
     if (cancelled || s.dir === 'y') return;
     // a tap (pointer never left the slop circle)
     swallowNextClick();
+    if (!inStage(e.clientX, e.clientY)) return;
     tapAt(e.clientX);
   };
   root.addEventListener('pointerup', (e) => finish(e, false));
@@ -233,6 +238,7 @@ export function createRingCarousel({ root, ring, dots, prev, next, live, onSelec
     if (suppressClick) { suppressClick = false; e.preventDefault(); return; }
     const card = e.target.closest('.ring-card');
     if (!card) return;
+    if (e.detail && !inStage(e.clientX, e.clientY)) return;   // a pointer click from outside the stage (see pointerdown)
     const i = list.indexOf(card);
     if (i < 0) return;
     if (i !== active) goTo(i); else onSelect?.(card.dataset.ring);
