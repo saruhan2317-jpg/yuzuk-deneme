@@ -6,12 +6,13 @@
 //   state,                         app state (mode, finger, facing, srcW, srcH, mirrored, pose)
 //   openCamera(facing) -> Promise<boolean>,  loadPhoto(file) -> Promise<boolean>,
 //   trackerModule() -> { measureWidth, createWorkCanvas } | null,  tracker() -> tracker | null,
-//   applySize(size, result),  setActive(bool)  (app hides its own hints while active),
+//   applySize(size, result),  openExact() (paper strip / own ring dialog),  setActive(bool)  (app hides its own hints while active),
 //   els: { modal, hud, guide, video, photo, stage }
 // }
 
-import * as Sizing from './sizing.js?v=202612110035';
-import { fmt } from './sizes.js?v=202612110035';
+import * as Sizing from './sizing.js?v=202612220522';
+import { fmt } from './sizes.js?v=202612220522';
+import { savedExact } from './ui-exact.js?v=202612220522';
 
 const LS_KEY = 'yuzuk-deneme-ref';
 const LS_SIDE = 'yuzuk-deneme-el';   // placement template: 'right' | 'left' hand
@@ -43,7 +44,8 @@ const MODEL_WAIT_MS = 60000;      // photo path: wait this long for the hand mod
 const DIAG_TAPS = 5;              // taps on the HUD message / dialog title that open the diagnostics panel
 
 const FINGER_LABEL = { thumb: 'başparmak', index: 'işaret parmağı', middle: 'orta parmak', ring: 'yüzük parmağı', pinky: 'serçe parmağı' };
-const CONF_TEXT = { high: 'Ölçüm güveni: yüksek', medium: 'Ölçüm güveni: orta', low: 'Ölçüm güveni: düşük' };
+// image quality only: the finger's unseen depth is a bigger error and does not show in it
+const CONF_TEXT = { high: 'Görüntü kalitesi: yüksek', medium: 'Görüntü kalitesi: orta', low: 'Görüntü kalitesi: düşük' };
 
 const REASONS = {
   'no-hand': {
@@ -325,7 +327,7 @@ export function createSizingFlow(host) {
   function show(step) {
     for (const s of steps) s.hidden = s.dataset.step !== step;
     modal.dataset.step = step;
-    $('#sz-title').textContent = step === 'result' ? 'Ölçüm sonucu' : step === 'error' ? 'Ölçüm' : 'Otomatik ölçü';
+    $('#sz-title').textContent = step === 'result' ? 'Ölçüm sonucu' : step === 'error' ? 'Ölçüm' : 'Kamerayla tahmin';
     if (!modal.open) {
       lastFocus = document.activeElement;
       try { modal.showModal(); } catch { modal.setAttribute('open', ''); modal.classList.add('fallback-open'); }
@@ -856,6 +858,8 @@ export function createSizingFlow(host) {
     }
     const r = a.result || result;
     if (r) lines.push(`sonuç ${r.sizeTR} (${f1(r.sizeExact, 2)}) aralık ${r.range.join('–')} · güven ${r.confidence} ${f1(r.confidenceScore, 2)} · n ${r.n}/${r.rawN ?? r.n}${r.partial ? ' · kısmi' : ''} · genişlik ${f1(r.widthMm, 2)} mm · eğim ${f1(r.tiltDeg)}°`);
+    const ex = r && savedExact(r.finger);
+    if (ex) lines.push(`kesin ölçü ${f1(ex.sizeExact, 2)} (${ex.method}) · kamera farkı ${f1(r.sizeExact - ex.sizeExact, 2)}`);
     if (a.error) lines.push(`hata ${a.error}`);
     return lines.join('\n');
   }
@@ -1259,6 +1263,10 @@ export function createSizingFlow(host) {
       cmp.append(t);
       cmp.hidden = false;
     }
+    const ex = savedExact(res.finger);
+    const exNote = $('#sz-exact');
+    exNote.hidden = !ex;
+    if (ex) exNote.textContent = `Bu parmak için ${ex.method === 'ring' ? 'yüzükle' : 'kâğıt şeritle'} ölçtüğünüz numara: ${ex.sizeTR}. Onu kullanmanızı öneririz.`;
     show('result');
     renderDiag();
   }
@@ -1269,6 +1277,7 @@ export function createSizingFlow(host) {
     if (!t) return;
     const a = t.dataset.action;
     if (a === 'sizing-next') show('guide');
+    else if (a === 'sizing-exact') { closeModal(); clearGuide(); host.openExact(); }
     else if (a === 'sizing-back') show('ref');
     else if (a === 'sizing-live') startLive();
     else if (a === 'sizing-close') { closeModal(); clearGuideSoon(); }

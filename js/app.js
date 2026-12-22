@@ -6,19 +6,20 @@
 import {
   SIZE_TABLE, SIZE_MIN, SIZE_MAX, DEFAULT_DIAMETER_MM,
   sizeToDiameterMm, sizeToCircumferenceMm, diameterToSize, fingerDiameterFor, clampSize, fmt,
-} from './sizes.js?v=202612110035';
-import { attachLensSeg, initButtons, setLoading } from './ui-glass.js?v=202612110035';
-import { initNav } from './ui-nav.js?v=202612110035';
-import { createRingCarousel } from './ui-carousel.js?v=202612110035';
-import { initHalftoneFooter } from './ui-footer.js?v=202612110035';
-import { createSizingFlow } from './ui-sizing.js?v=202612110035';
+} from './sizes.js?v=202612220522';
+import { attachLensSeg, initButtons, setLoading } from './ui-glass.js?v=202612220522';
+import { initNav } from './ui-nav.js?v=202612220522';
+import { createRingCarousel } from './ui-carousel.js?v=202612220522';
+import { initHalftoneFooter } from './ui-footer.js?v=202612220522';
+import { createSizingFlow } from './ui-sizing.js?v=202612220522';
+import { createExactFlow } from './ui-exact.js?v=202612220522';
 
 /* ------------------------------------------------------------------ config */
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 const stubParam = params.get('stub');
 const isStubbed = (name) => stubParam !== null && (stubParam === '' || stubParam.split(',').includes(name));
-const moduleUrl = (name) => (isStubbed(name) ? `../test/c_stub_${name}.js` : `./${name}.js?v=202612110035`);
+const moduleUrl = (name) => (isStubbed(name) ? `../test/c_stub_${name}.js` : `./${name}.js?v=202612220522`);
 
 const MAX_PHOTO_PX = 1600;
 const HINT_DEBOUNCE_MS = 600;
@@ -109,7 +110,8 @@ const state = {
 
 let tracker = null;
 let trackerModule = null;  // tracker.js namespace (measureWidth/createWorkCanvas for automatic sizing)
-let sizing = null;         // ui-sizing flow
+let sizing = null;         // ui-sizing flow (camera estimate)
+let exact = null;          // ui-exact flow (paper strip / own ring on the screen)
 let scene = null;
 let rings = null;        // module namespace { RINGS, METALS, renderThumbnail, buildRing }
 let stream = null;
@@ -259,7 +261,7 @@ function updateSizeUi() {
     const a = state.autoSize;
     let t;
     if (src === 'auto') {
-      t = 'Otomatik ölçüldü';
+      t = a?.exact ? 'Ölçüldü' : 'Kamerayla tahmin edildi';
       if (a && a.size === state.size && a.range && a.range[0] !== a.range[1]) t += ` · olası aralık ${a.range[0]}–${a.range[1]}`;
     } else if (src === 'manual') t = 'Elle girildi';
     else t = 'Varsayılan ölçü (ortalama parmak)';
@@ -1311,7 +1313,7 @@ function revealStage() {
 async function initCustom() {
   if (!scene || !carousel) return;
   try {
-    const m = await import('./ui-custom.js?v=202612110035');
+    const m = await import('./ui-custom.js?v=202612220522');
     customFlow = m.createCustomFlow({
       state,
       setCustomRings,
@@ -1359,7 +1361,7 @@ async function initCustom() {
 
 function initSizing() {
   if (!el.szModal || !el.szHud || !el.guide) { $('#btn-auto-size')?.setAttribute('hidden', ''); return; }
-  sizing = createSizingFlow({
+  const host = {
     state,
     els: { modal: el.szModal, hud: el.szHud, guide: el.guide, video: el.video, photo: el.photo, stage: el.stage },
     openCamera: (facing) => openCamera(facing),
@@ -1370,14 +1372,17 @@ function initSizing() {
     setActive: (on) => { el.frame.classList.toggle('is-sizing', on); el.col.classList.toggle('is-sizing', on); if (on) setHint('', true); },
     revealStage,
     applySize: (size, r) => {
-      state.autoSize = { size, range: r.range, confidence: r.confidence, at: r.at || Date.now() };
+      state.autoSize = { size, range: r.range, confidence: r.confidence, exact: !!r.exact, at: r.at || Date.now() };
       setSize(size, 'auto');
       if (r.finger && r.finger !== state.finger) setFinger(r.finger);
     },
-  });
+    openExact: () => exact?.open(),
+  };
+  sizing = createSizingFlow(host);
+  exact = createExactFlow({ finger: () => state.finger, openCamera: () => sizing.open(), applySize: host.applySize });
   api.sizing = sizing;
   document.addEventListener('click', (e) => {
-    if (e.target.closest('[data-action="sizing-open"]')) sizing.open();
+    if (e.target.closest('[data-action="sizing-open"]')) exact.open();
   });
 }
 
