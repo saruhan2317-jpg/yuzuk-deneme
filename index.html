@@ -10,7 +10,7 @@
 <link rel="icon" type="image/svg+xml" href="./brand/ikon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="./brand/ikon-32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="./brand/apple-touch-icon.png">
-<link rel="stylesheet" href="./css/app.css?v=202612110035">
+<link rel="stylesheet" href="./css/app.css?v=202612220522">
 <script type="importmap">
 {
   "imports": {
@@ -19,7 +19,7 @@
   }
 }
 </script>
-<script type="module" src="./js/app.js?v=202612110035"></script>
+<script type="module" src="./js/app.js?v=202612220522"></script>
 </head>
 <body>
 <div class="bg-scene" aria-hidden="true"><span class="bg-ribbon r1"></span><span class="bg-ribbon r2"></span><span class="bg-ribbon r3"></span></div>
@@ -218,9 +218,9 @@
       </div>
       <p class="size-source" id="size-source" data-src="default"></p>
       <button type="button" class="btn lm size-auto" data-action="sizing-open" id="btn-auto-size">
-        <svg aria-hidden="true"><use href="#i-scan"/></svg><span>Ölçümü otomatik bul</span>
+        <svg aria-hidden="true"><use href="#i-scan"/></svg><span>Ölçümü bul</span>
       </button>
-      <p class="note">Ölçünüzü bilmiyorsanız elinizin yanına bir madeni para ya da banka kartı koyup otomatik ölçebilirsiniz. Yüzük ekrandaki parmağa oturacak şekilde çizilir; bant genişliği ve taş boyutu bu ölçüye göre orantılanır.</p>
+      <p class="note">Ölçünüzü bilmiyorsanız bir kâğıt şerit ya da parmağınıza olan bir yüzükle ekranda ölçebilir, kamerayla da tahmin alabilirsiniz. Yüzük ekrandaki parmağa oturacak şekilde çizilir; bant genişliği ve taş boyutu bu ölçüye göre orantılanır.</p>
     </section>
 
     <section class="card info">
@@ -311,7 +311,7 @@
 <dialog class="modal sz-modal" id="sizing-modal" aria-labelledby="sz-title">
   <div class="modal-card sz-card">
     <div class="modal-head">
-      <h2 class="modal-title" id="sz-title">Otomatik ölçü</h2>
+      <h2 class="modal-title" id="sz-title">Kamerayla tahmin</h2>
       <button type="button" class="icon-btn" data-action="sizing-close" aria-label="Kapat"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
 
@@ -364,14 +364,16 @@
         <p class="sz-range" id="sz-range"></p>
         <div class="sz-conf" id="sz-conf" data-level="medium">
           <span class="sz-bars" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span id="sz-conf-text">Ölçüm güveni: orta</span>
+          <span id="sz-conf-text">Görüntü kalitesi: orta</span>
         </div>
       </div>
       <dl class="sz-details" id="sz-details"></dl>
-      <p class="sz-warn">Bu bir tahmindir, kesin ölçü değildir. Satın almadan önce bir yüzük ölçer ya da kuyumcuda doğrulayın.</p>
+      <p class="sz-warn">Bu bir tahmindir: kamera parmağın genişliğini görür, kalınlığını göremez. Sipariş vermeden önce kâğıt şeritle ölçün.</p>
+      <p class="sz-warn" id="sz-exact" hidden></p>
       <div class="modal-actions">
         <button type="button" class="btn lm" data-action="sizing-apply"><svg aria-hidden="true"><use href="#i-check"/></svg><span>Bu ölçüyü kullan</span></button>
         <button type="button" class="btn lg" data-action="sizing-retry"><span>Tekrar ölç</span></button>
+        <button type="button" class="link-btn" data-action="sizing-exact">Kâğıt şeritle kesinleştir</button>
       </div>
     </section>
 

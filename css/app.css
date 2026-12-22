@@ -822,6 +822,51 @@ svg { width: 20px; height: 20px; flex: none; }
 .sz-tips { margin: 0; padding: 0 0 0 1.2em; display: grid; gap: 6px; color: var(--text-dim); font-size: .88rem; line-height: 1.4; }
 .sz-tips li::marker { color: var(--gold); }
 
+/* =================================================================== exact size: the screen as a ruler */
+/* --mm = CSS px per real millimetre (checked with a bank card); full-bleed on phones so a 54 mm card fits */
+.ex-modal { max-width: min(100vw, 460px); max-height: 100dvh; }
+.ex-card { max-height: 100dvh; padding: 14px 10px; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+.ex-step { display: flex; flex-direction: column; gap: 12px; }
+.ex-step[hidden] { display: none; }
+.ex-step strong, .ex-step b { color: var(--text); font-weight: 600; }
+.ex-opt {
+  display: flex; align-items: center; gap: 14px; padding: 14px; text-align: left; font: inherit; color: var(--text); cursor: pointer;
+  border: 0; border-radius: var(--radius-md); background: rgba(var(--ink-rgb), .45); box-shadow: inset 0 0 0 1px var(--line);
+}
+.ex-opt:first-of-type { box-shadow: inset 0 0 0 1.5px rgba(var(--gold-hi-rgb), .7); }
+.ex-opt:hover { background: rgba(var(--lift-rgb), .8); }
+.ex-opt > svg { width: 26px; height: 26px; flex: none; color: var(--gold); }
+.ex-opt span { display: grid; gap: 3px; }
+.ex-opt small { color: var(--text-dim); font-size: .82rem; line-height: 1.4; }
+.ex-fine { display: flex; align-items: center; gap: 10px; }
+.ex-fine input { flex: 1; min-width: 0; height: 44px; accent-color: var(--gold); }
+.ex-fine .icon-btn, .ex-pair .icon-btn { flex: none; width: 44px; height: 44px; }
+.ex-stage { position: relative; border-radius: var(--radius-sm); background: var(--bg-deep); box-shadow: inset 0 0 0 1px var(--line); }
+.ex-cardstage { margin: 0 -10px -14px; padding-top: 14px; overflow: hidden; border-radius: 0; }
+.ex-cardbox {
+  box-sizing: content-box; width: calc(53.98 * var(--mm)); height: calc(85.6 * var(--mm)); margin: 0 auto;
+  border: 2px solid var(--gold-hi); border-bottom-style: dashed; border-radius: calc(3.18 * var(--mm)) calc(3.18 * var(--mm)) 0 0;
+  display: grid; place-items: center; color: var(--text-faint);
+}
+.ex-lab { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 12px; align-items: start; }
+.ex-lane {
+  position: relative; height: calc(74 * var(--mm)); margin-top: 6px; border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: var(--bg-deep); touch-action: none; cursor: ns-resize; user-select: none; -webkit-user-select: none;
+}
+.ex-zero { position: absolute; inset: 0 0 auto; border-top: 2px solid var(--text); }
+.ex-zero span { position: absolute; left: 6px; top: 4px; font-size: .8rem; }
+.ex-ticks i { position: absolute; left: 0; top: calc(var(--at) * var(--mm)); width: 8px; height: 0; border-top: 1px solid rgba(var(--cream-rgb), .4); }
+.ex-ticks .five { width: 14px; }
+.ex-ticks .ten { width: 20px; border-top-color: var(--text); font: 600 .72rem/0 system-ui, sans-serif; text-indent: 24px; }
+.ex-mark { position: absolute; left: 0; right: 0; top: calc(var(--at) * var(--mm)); border-top: 2px solid var(--gold-hi); }
+.ex-mark i { position: absolute; right: -6px; top: -15px; width: 28px; height: 28px; border-radius: 50%; background: var(--gold); box-shadow: 0 2px 8px rgba(var(--ink-rgb), .7); }
+.ex-side { display: grid; gap: 10px; }
+.ex-side .sz-steps { font-size: .84rem; }
+.ex-pair { display: flex; gap: 12px; justify-content: center; }
+.ex-read { margin: 0; text-align: center; font: 400 1.5rem/1.1 var(--serif); color: var(--gold-hi); font-variant-numeric: tabular-nums lining-nums; }
+.ex-ringstage { display: grid; place-items: center; height: calc(34 * var(--mm)); }
+.ex-disc { width: calc(var(--d) * var(--mm)); height: calc(var(--d) * var(--mm)); border-radius: 50%; background: var(--gold-hi); }
+
 /* module-app watchdog message */
 .boot-fail {
   position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 100; width: min(92vw, 460px);

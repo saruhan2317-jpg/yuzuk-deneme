@@ -26,7 +26,7 @@
 //
 // All results are ESTIMATES; the UI must say so and advise confirming with a physical ring sizer.
 
-import { FINGERS } from './measure.js?v=202612110035';
+import { FINGERS } from './measure.js?v=202612220522';
 
 /* ======================================================================================= references
  * Dimensions (verified 2026-12):
